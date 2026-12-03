@@ -4,31 +4,49 @@ import createMergeSession from '@salesforce/apex/ApexMergeController.createMerge
 import previewClassMerge from '@salesforce/apex/ApexMergeController.previewClassMerge';
 import resolveClassMerge from '@salesforce/apex/ApexMergeController.resolveClassMerge';
 import publishClassMerge from '@salesforce/apex/ApexMergeController.publishClassMerge';
+import revertPublishedMerge from '@salesforce/apex/ApexMergeController.revertPublishedMerge';
 import getMergeSessionStatus from '@salesforce/apex/ApexMergeController.getMergeSessionStatus';
 import sealMergeManifest from '@salesforce/apex/ApexMergeController.sealMergeManifest';
 import {
     FULL_MERGE_MODE,
     METHOD_MERGE_MODE,
     METHOD_RESOLUTION_STRATEGY,
-    buildMethodInventoryRows,
-    buildMethodResolutionEntry,
+    attachMethodsToNestedInventoryRows,
+    buildMethodMergePresentation,
+    buildMethodResolutionRequestEntry,
+    findMethodRowInPresentation,
+    indexNestedClassStatuses,
+    methodRowAllowsResolution,
     classHasUnresolvedMethodConflicts,
     isFullMergePreview,
     isMethodMergePreview
 } from './apexMergeMethodInventory';
 import {
+    buildNestedClassPresentationRows,
+    buildNestedClassResolutionEntry,
+    nestedClassRowAllowsResolution
+} from './apexMergeNestedInventory';
+import {
     DECLARATION_RESOLUTION_SIDE,
     buildDeclarationResolutionEntry,
     buildDeclarationRows,
     classHasUnresolvedMethodOrDeclarationConflicts,
-    methodMergePreviewFullyResolved,
-    previewRequiresRepreviewConfirmation
+    formatMethodMergeReadinessSuffix,
+    methodMergePreviewFullyResolved
 } from './apexMergeDeclarationInventory';
+import {
+    buildMethodRepreviewConfirmationMessage,
+    previewRequiresRepreviewConfirmation,
+    summarizeMethodMergeRepreviewImpact
+} from './apexMergeRepreviewInventory';
 import {
     collectMethodPublishMetadataNames,
     isPublishOutcomeAmbiguous,
     isPublishResponseConfirmed,
+    isRevertOutcomeAmbiguous,
+    isRevertResponseConfirmed,
     isSessionPublishConfirmed,
+    isSessionReverted,
     resolveMergeModeFromResponse,
     sessionRequiresMethodPublish,
     SESSION_STATUS
@@ -90,13 +108,22 @@ export default class ApexMergeStage extends LightningElement {
     @track sessionError;
     @track publishedCommitSha;
     @track sessionPublishConfirmed = false;
+    @track sessionReverted = false;
+    @track sessionBackendStatus;
+    @track showRevertPublishedConfirm = false;
+    @track isReverting = false;
+    @track liveRegionMessage = '';
+    @track structuralInventoryExpanded = false;
+    @track mergedMethodPreviewExpanded = false;
 
-  _continueOperationInFlight = false;
+    _continueOperationInFlight = false;
+    _sessionInitPromise = null;
+    _classPreviewStateByKey = Object.create(null);
 
     statusPollingInterval;
 
     connectedCallback() {
-        this.initializeSession();
+        void this._ensureMergeSession();
     }
 
     disconnectedCallback() {
@@ -105,6 +132,87 @@ export default class ApexMergeStage extends LightningElement {
 
     get hasEligibleClasses() {
         return this.classRows.length > 0;
+    }
+
+    get navigableClassRows() {
+        return this.classRows.map((row) => {
+            const isSelected = row.key === this.selectedClassKey;
+            let mergeModeHint = '';
+            if (row.mergeMode === METHOD_MERGE_MODE) {
+                mergeModeHint = ', method merge preview';
+            } else if (row.mergeMode === FULL_MERGE_MODE) {
+                mergeModeHint = ', full class merge preview';
+            }
+
+            return {
+                ...row,
+                ariaCurrent: isSelected ? 'true' : undefined,
+                navButtonClass: `slds-button slds-button_reset slds-text-link merge-class-row${
+                    isSelected ? ' merge-class-row_selected' : ''
+                }`,
+                navAriaLabel: `${row.metadataName}, status ${row.statusLabel}${mergeModeHint}`,
+                statusBadgeTitle: `Merge status: ${row.statusLabel}`
+            };
+        });
+    }
+
+    get selectedClassContextLine() {
+        const row = this.selectedRow;
+        if (!row) {
+            return '';
+        }
+        if (row.mergeMode === METHOD_MERGE_MODE) {
+            return 'Merge mode: Method-level preview';
+        }
+        if (row.mergeMode === FULL_MERGE_MODE) {
+            return 'Merge mode: Full-class preview';
+        }
+        return 'Merge mode: Not previewed yet';
+    }
+
+    get fullPreviewActionClass() {
+        const active = this.isFullMergePreview ? ' apex-merge-preview-btn_active' : '';
+        return `apex-merge-preview-btn slds-m-right_xx-small${active}`;
+    }
+
+    get methodPreviewActionClass() {
+        const active = this.isMethodMergePreview
+            ? ' apex-merge-preview-btn_active'
+            : '';
+        return `apex-merge-preview-btn${active}`;
+    }
+
+    get isDetailPanelBusy() {
+        return (
+            this.isLoadingPreview ||
+            this.isResolving ||
+            this.isPublishing ||
+            this.isSealing ||
+            this.isReverting
+        );
+    }
+
+    get isSessionMutationBlocked() {
+        return (
+            this.sessionReverted ||
+            this.sessionBackendStatus === SESSION_STATUS.SEALED
+        );
+    }
+
+    get isMergeWorkspaceLocked() {
+        return (
+            this.isSessionMutationBlocked ||
+            this.isReverting ||
+            this.isPublishing ||
+            this.isSealing
+        );
+    }
+
+    get continueActionHint() {
+        if (this.allClassesSealed) {
+            return 'All eligible classes are resolved. You can continue when ready.';
+        }
+        return 'Continue is available after every eligible Apex class is resolved.';
     }
 
     get allClassesSealed() {
@@ -122,14 +230,47 @@ export default class ApexMergeStage extends LightningElement {
             this.isInitializing ||
             this.isSealing ||
             this.isPublishing ||
+            this.isReverting ||
             this.isLoadingPreview ||
             this.isResolving ||
-            this._continueOperationInFlight
+            this._continueOperationInFlight ||
+            this.sessionReverted ||
+            this.isSessionMutationBlocked
         );
     }
 
     get showPublishStatus() {
-        return this.sessionPublishConfirmed && Boolean(this.publishedCommitSha);
+        return (
+            this.sessionPublishConfirmed &&
+            Boolean(this.publishedCommitSha) &&
+            !this.sessionReverted
+        );
+    }
+
+    get showRevertedStatus() {
+        return this.sessionReverted;
+    }
+
+    get revertedStatusLabel() {
+        return 'REVERTED';
+    }
+
+    get revertedStatusMessage() {
+        return 'Published changes have been restored to the Source GitHub branch. Start a new merge session to continue.';
+    }
+
+    get showRevertMergeAction() {
+        return (
+            this.sessionPublishConfirmed &&
+            !this.sessionReverted &&
+            this.sessionBackendStatus !== SESSION_STATUS.SEALED &&
+            sessionRequiresMethodPublish(this.classRows) &&
+            Boolean(this.mergeSessionId) &&
+            !this.isReverting &&
+            !this.isPublishing &&
+            !this.isSealing &&
+            !this._continueOperationInFlight
+        );
     }
 
     get publishStatusLabel() {
@@ -215,12 +356,79 @@ export default class ApexMergeStage extends LightningElement {
         return buildDeclarationRows(this.previewData?.declarations);
     }
 
-    get methodInventoryRows() {
-        return buildMethodInventoryRows(this.previewData?.methods);
+    get nestedClassPresentation() {
+        return buildNestedClassPresentationRows(
+            this.previewData,
+            this.selectedRow?.metadataName
+        );
+    }
+
+    get nestedInventoryRows() {
+        return this.nestedClassPresentation.inventoryRows;
+    }
+
+    get nestedWarningRows() {
+        return this.nestedClassPresentation.warningRows;
+    }
+
+    get hasNestedInventory() {
+        return this.nestedInventoryRows.length > 0;
+    }
+
+    get hasNestedWarnings() {
+        return this.nestedWarningRows.length > 0;
+    }
+
+    get showNestedClassSection() {
+        return (
+            this.hasPreview &&
+            this.isMethodMergePreview &&
+            Array.isArray(this.previewData?.nestedClasses)
+        );
+    }
+
+    get methodPresentation() {
+        return buildMethodMergePresentation(
+            this.previewData,
+            this.selectedRow?.metadataName,
+            this.nestedClassPresentation.rootQualifiedName
+        );
+    }
+
+    get rootMethodRows() {
+        return this.methodPresentation.rootMethods;
+    }
+
+    get unassignedMethodRows() {
+        return this.methodPresentation.unassignedMethods;
+    }
+
+    get rootMethodHeading() {
+        const root = this.methodPresentation.rootQualifiedName;
+        return root ? `${root} — Root methods` : 'Root methods';
+    }
+
+    get nestedInventoryRowsWithMethods() {
+        return attachMethodsToNestedInventoryRows(
+            this.nestedInventoryRows,
+            this.methodPresentation.methodsByDeclaringClass
+        );
+    }
+
+    get hasRootMethodInventory() {
+        return this.rootMethodRows.length > 0;
+    }
+
+    get hasUnassignedMethodInventory() {
+        return this.unassignedMethodRows.length > 0;
     }
 
     get hasMethodInventory() {
-        return this.methodInventoryRows.length > 0;
+        return (
+            this.hasRootMethodInventory ||
+            this.hasUnassignedMethodInventory ||
+            this.nestedInventoryRowsWithMethods.some((row) => row.hasMethods)
+        );
     }
 
     get showMethodInventory() {
@@ -228,15 +436,27 @@ export default class ApexMergeStage extends LightningElement {
     }
 
     get methodPreviewEmpty() {
-        return this.showMethodInventory && !this.hasMethodInventory;
+        if (!this.showMethodInventory) {
+            return false;
+        }
+        const methods = this.previewData?.methods;
+        return !Array.isArray(methods) || methods.length === 0;
     }
 
     get isMethodResolveBusy() {
-        return this.isResolving;
+        return this.isResolving || this.isMergeWorkspaceLocked;
     }
 
     get isMethodPreviewActionDisabled() {
-        return this.isLoadingPreview || this.isResolving;
+        return (
+            this.isLoadingPreview ||
+            this.isResolving ||
+            this.isMergeWorkspaceLocked
+        );
+    }
+
+    get isPreviewFullMergeDisabled() {
+        return this.isLoadingPreview || this.isMergeWorkspaceLocked;
     }
 
     get methodPreviewSummary() {
@@ -253,18 +473,535 @@ export default class ApexMergeStage extends LightningElement {
             typeof declCount === 'number' && declCount > 0
                 ? `${declCount} declaration conflict${declCount === 1 ? '' : 's'}`
                 : null;
+        const nestedCount = this.previewData?.nestedClassConflictCount;
+        const nestedPart =
+            typeof nestedCount === 'number' && nestedCount > 0
+                ? `${nestedCount} nested class conflict${
+                      nestedCount === 1 ? '' : 's'
+                  }`
+                : null;
         const parts = [methodPart];
         if (declPart) {
             parts.push(declPart);
         }
-        const resolved = methodMergePreviewFullyResolved(this.previewData)
-            ? ' — ready to continue'
-            : '';
-        return `Method merge preview: ${parts.join('; ')}${resolved}`;
+        if (nestedPart) {
+            parts.push(nestedPart);
+        }
+        return `Method merge preview: ${parts.join('; ')}${formatMethodMergeReadinessSuffix(
+            this.previewData
+        )}`;
+    }
+
+    get showMethodReadinessStrip() {
+        return this.hasPreview && this.isMethodMergePreview;
+    }
+
+    _isValidReadinessConflictCount(value) {
+        return (
+            typeof value === 'number' &&
+            Number.isFinite(value) &&
+            value >= 0
+        );
+    }
+
+    _readinessConflictCountTotal() {
+        const data = this.previewData;
+        if (!data) {
+            return { total: 0, isConflictTotalKnown: false };
+        }
+
+        const fields = [
+            data.conflictCount,
+            data.nestedClassConflictCount,
+            data.declarationConflictCount
+        ];
+
+        const isConflictTotalKnown = fields.every((value) =>
+            this._isValidReadinessConflictCount(value)
+        );
+
+        if (!isConflictTotalKnown) {
+            return { total: 0, isConflictTotalKnown: false };
+        }
+
+        const total = fields.reduce((sum, value) => sum + value, 0);
+        return { total, isConflictTotalKnown: true };
+    }
+
+    get readinessConflictLabel() {
+        if (!this.showMethodReadinessStrip) {
+            return '';
+        }
+
+        const { total, isConflictTotalKnown } = this._readinessConflictCountTotal();
+        if (!isConflictTotalKnown) {
+            return 'Unknown / unavailable';
+        }
+        if (total === 0) {
+            return 'No unresolved conflicts';
+        }
+        return `${total} unresolved conflict${total === 1 ? '' : 's'}`;
+    }
+
+    get readinessConflictToneClass() {
+        if (!this.showMethodReadinessStrip) {
+            return '';
+        }
+
+        const { total, isConflictTotalKnown } = this._readinessConflictCountTotal();
+        if (!isConflictTotalKnown) {
+            return 'apex-readiness-lane_neutral';
+        }
+        return total > 0
+            ? 'apex-readiness-lane_warning'
+            : 'apex-readiness-lane_success';
+    }
+
+    get readinessNestedStructureLabel() {
+        if (!this.showMethodReadinessStrip) {
+            return '';
+        }
+
+        const nestedReady = this.previewData?.nestedClassComposeReady;
+        if (nestedReady === true) {
+            return 'Structurally ready';
+        }
+        if (nestedReady === false) {
+            return 'Structural issues detected';
+        }
+        return 'Unknown / unavailable';
+    }
+
+    get readinessNestedStructureToneClass() {
+        if (!this.showMethodReadinessStrip) {
+            return '';
+        }
+
+        const nestedReady = this.previewData?.nestedClassComposeReady;
+        if (nestedReady === true) {
+            return 'apex-readiness-lane_success';
+        }
+        if (nestedReady === false) {
+            return 'apex-readiness-lane_warning';
+        }
+        return 'apex-readiness-lane_neutral';
+    }
+
+    get readinessCompositionLabel() {
+        if (!this.showMethodReadinessStrip) {
+            return '';
+        }
+
+        const compositionReady = this.previewData?.compositionReady;
+        if (compositionReady === true) {
+            return 'Ready to compose';
+        }
+        if (compositionReady === false) {
+            const { total, isConflictTotalKnown } = this._readinessConflictCountTotal();
+            if (isConflictTotalKnown && total > 0) {
+                return `Blocked — resolve the remaining conflict${
+                    total === 1 ? '' : 's'
+                }`;
+            }
+            return 'Blocked — resolve conflicts or structural issues';
+        }
+        return 'Unknown / unavailable';
+    }
+
+    get readinessCompositionToneClass() {
+        if (!this.showMethodReadinessStrip) {
+            return '';
+        }
+
+        const compositionReady = this.previewData?.compositionReady;
+        if (compositionReady === true) {
+            return 'apex-readiness-lane_success';
+        }
+        if (compositionReady === false) {
+            return 'apex-readiness-lane_blocked';
+        }
+        return 'apex-readiness-lane_neutral';
     }
 
     get repreviewConfirmMessage() {
-        return 'Re-previewing will replace the current comparison and clear existing method and class declaration resolutions. Continue?';
+        return buildMethodRepreviewConfirmationMessage(
+            this.previewData,
+            this.selectedRow?.metadataName,
+            this.nestedClassPresentation.rootQualifiedName
+        );
+    }
+
+    get repreviewResolutionSummaryLines() {
+        if (!this.showMethodRepreviewConfirm) {
+            return [];
+        }
+
+        const lines = summarizeMethodMergeRepreviewImpact(
+            this.previewData,
+            this.selectedRow?.metadataName,
+            this.nestedClassPresentation.rootQualifiedName
+        ).summaryLines;
+
+        return lines.map((text, index) => ({
+            key: `repreview-summary-${index}-${text}`,
+            text
+        }));
+    }
+
+    get hasRepreviewResolutionSummary() {
+        return this.repreviewResolutionSummaryLines.length > 0;
+    }
+
+    get declarationConflictRows() {
+        return this.declarationRows.filter((row) => row.isConflict);
+    }
+
+    get declarationQuietRows() {
+        return this.declarationRows.filter(
+            (row) => !row.isConflict && !row.showResolutionChoice
+        );
+    }
+
+    get hasDeclarationConflicts() {
+        return this.declarationConflictRows.length > 0;
+    }
+
+    get hasDeclarationQuietRows() {
+        return this.declarationQuietRows.length > 0;
+    }
+
+    _nestedRowHasMethodConflict(nestedRow) {
+        const methods = nestedRow?.methodRows;
+        return (
+            Array.isArray(methods) &&
+            methods.some((method) => method.isConflict)
+        );
+    }
+
+    get nestedConflictRows() {
+        return this.nestedInventoryRowsWithMethods.filter(
+            (row) => row.isConflict || this._nestedRowHasMethodConflict(row)
+        );
+    }
+
+    get nestedConflictRowsForDisplay() {
+        return this.nestedConflictRows.map((nested) => ({
+            ...nested,
+            methodRows: (nested.methodRows || []).filter((method) => method.isConflict)
+        }));
+    }
+
+    get nestedQuietRows() {
+        return this.nestedInventoryRowsWithMethods.filter(
+            (row) =>
+                !row.isConflict &&
+                !row.showResolutionChoice &&
+                !this._nestedRowHasMethodConflict(row)
+        );
+    }
+
+    get rootMethodConflictRows() {
+        return this.rootMethodRows.filter((row) => row.isConflict);
+    }
+
+    get rootMethodQuietRows() {
+        return this.rootMethodRows.filter(
+            (row) => !row.isConflict && !row.showResolutionChoice
+        );
+    }
+
+    get unassignedMethodConflictRows() {
+        return this.unassignedMethodRows.filter((row) => row.isConflict);
+    }
+
+    get unassignedMethodQuietRows() {
+        return this.unassignedMethodRows.filter(
+            (row) => !row.isConflict && !row.showResolutionChoice
+        );
+    }
+
+    get hasNestedConflictInventory() {
+        return this.nestedConflictRows.length > 0;
+    }
+
+    get hasRootMethodConflictInventory() {
+        return this.rootMethodConflictRows.length > 0;
+    }
+
+    get hasUnassignedMethodConflictInventory() {
+        return this.unassignedMethodConflictRows.length > 0;
+    }
+
+    get showMethodUnresolvedWorkspace() {
+        return (
+            this.showMethodInventory &&
+            (this.hasDeclarationConflicts ||
+                this.hasNestedConflictInventory ||
+                this.hasRootMethodConflictInventory ||
+                this.hasUnassignedMethodConflictInventory)
+        );
+    }
+
+    get declarationResolvedRows() {
+        return this.declarationRows
+            .filter((row) => row.showResolutionChoice)
+            .map((row) => ({
+                ...row,
+                showEffectiveSelection:
+                    row.isResolved && Boolean(row.selectedValueLabel)
+            }));
+    }
+
+    get nestedResolvedRows() {
+        return this.nestedInventoryRowsWithMethods.filter(
+            (row) => !row.isConflict && row.showResolutionChoice
+        );
+    }
+
+    get rootMethodResolvedRows() {
+        return this.rootMethodRows.filter((row) => row.showResolutionChoice);
+    }
+
+    get unassignedMethodResolvedRows() {
+        return this.unassignedMethodRows.filter((row) => row.showResolutionChoice);
+    }
+
+    get hasResolvedWorkspaceSummary() {
+        return (
+            this.declarationResolvedRows.length > 0 ||
+            this.nestedResolvedRows.length > 0 ||
+            this.rootMethodResolvedRows.length > 0 ||
+            this.unassignedMethodResolvedRows.length > 0
+        );
+    }
+
+    get showMethodConflictWorkspace() {
+        return (
+            this.showMethodInventory &&
+            (this.showMethodUnresolvedWorkspace ||
+                this.hasResolvedWorkspaceSummary)
+        );
+    }
+
+    get hasRootMethodQuietRows() {
+        return this.rootMethodQuietRows.length > 0;
+    }
+
+    get hasUnassignedMethodQuietRows() {
+        return this.unassignedMethodQuietRows.length > 0;
+    }
+
+    get hasStructuralQuietInventory() {
+        return (
+            (this.showDeclarationSection && this.declarationQuietRows.length > 0) ||
+            this.nestedQuietRows.length > 0 ||
+            this.hasRootMethodQuietRows ||
+            this.hasUnassignedMethodQuietRows
+        );
+    }
+
+    get structuralInventoryToggleLabel() {
+        return this.structuralInventoryExpanded
+            ? 'Hide structure & automatic inclusions'
+            : 'Show structure & automatic inclusions';
+    }
+
+    get mergedPreviewToggleLabel() {
+        return this.mergedMethodPreviewExpanded
+            ? 'Hide merged method preview'
+            : 'Show merged method preview';
+    }
+
+    get footerContinueHint() {
+        if (this.sessionReverted) {
+            return this.revertedStatusMessage;
+        }
+        if (
+            this.sessionPublishConfirmed &&
+            sessionRequiresMethodPublish(this.classRows) &&
+            this.sessionBackendStatus !== SESSION_STATUS.SEALED
+        ) {
+            return 'Published to Source. Revert the merge or continue again to open Deployment Review.';
+        }
+        if (this.isContinueDisabled && !this.allClassesSealed) {
+            return 'Resolve all eligible classes before continuing.';
+        }
+        return this.continueActionHint;
+    }
+
+    _resetWorkspacePresentation() {
+        this.structuralInventoryExpanded = false;
+        this.mergedMethodPreviewExpanded = false;
+    }
+
+    _clonePreviewData(data) {
+        if (!data) {
+            return null;
+        }
+        return JSON.parse(JSON.stringify(data));
+    }
+
+    _snapshotActiveWorkspaceState() {
+        return {
+            previewData: this._clonePreviewData(this.previewData),
+            structuralInventoryExpanded: this.structuralInventoryExpanded,
+            mergedMethodPreviewExpanded: this.mergedMethodPreviewExpanded
+        };
+    }
+
+    _saveActiveClassWorkspaceToCache() {
+        const classKey = this.selectedClassKey;
+        if (!classKey || !this.previewData) {
+            return;
+        }
+        this._classPreviewStateByKey[classKey] =
+            this._snapshotActiveWorkspaceState();
+    }
+
+    _setClassWorkspaceCache(classKey, workspaceState) {
+        if (!classKey || !workspaceState?.previewData) {
+            return;
+        }
+        this._classPreviewStateByKey[classKey] = {
+            previewData: this._clonePreviewData(workspaceState.previewData),
+            structuralInventoryExpanded: Boolean(
+                workspaceState.structuralInventoryExpanded
+            ),
+            mergedMethodPreviewExpanded: Boolean(
+                workspaceState.mergedMethodPreviewExpanded
+            )
+        };
+    }
+
+    _restoreClassWorkspaceFromCache(classKey) {
+        const cached = this._classPreviewStateByKey[classKey];
+        if (cached?.previewData) {
+            this.previewData = this._clonePreviewData(cached.previewData);
+            this.structuralInventoryExpanded = cached.structuralInventoryExpanded;
+            this.mergedMethodPreviewExpanded =
+                cached.mergedMethodPreviewExpanded;
+            return;
+        }
+        this.previewData = null;
+        this._resetWorkspacePresentation();
+    }
+
+    _applyWorkspaceToActiveView(classKey, workspaceState, resetPresentation) {
+        if (this.selectedClassKey !== classKey || !workspaceState?.previewData) {
+            return;
+        }
+        this.previewData = this._clonePreviewData(workspaceState.previewData);
+        if (resetPresentation) {
+            this._resetWorkspacePresentation();
+        } else {
+            this.structuralInventoryExpanded =
+                workspaceState.structuralInventoryExpanded ?? false;
+            this.mergedMethodPreviewExpanded =
+                workspaceState.mergedMethodPreviewExpanded ?? false;
+        }
+    }
+
+    _clearClassPreviewCache() {
+        this._classPreviewStateByKey = Object.create(null);
+    }
+
+    _persistActiveWorkspaceDisclosureToCache() {
+        const classKey = this.selectedClassKey;
+        if (!classKey || !this.previewData) {
+            return;
+        }
+        const cached = this._classPreviewStateByKey[classKey];
+        if (cached?.previewData) {
+            cached.structuralInventoryExpanded = this.structuralInventoryExpanded;
+            cached.mergedMethodPreviewExpanded =
+                this.mergedMethodPreviewExpanded;
+            return;
+        }
+        this._saveActiveClassWorkspaceToCache();
+    }
+
+    _mergeMethodPreviewPayload(previewSnapshot, parsed) {
+        return {
+            ...previewSnapshot,
+            ...parsed,
+            mergeMode: METHOD_MERGE_MODE,
+            mergedContent:
+                parsed.mergedContent ??
+                parsed.mergedPreview ??
+                previewSnapshot.mergedContent
+        };
+    }
+
+    /**
+     * Clears transient merge session workflow state while preserving comparison,
+     * deployment plan, and eligible class list from the parent.
+     */
+    _resetMergeStageForNewSession() {
+        this.stopStatusPolling();
+        this.mergeSessionId = undefined;
+        this.sessionReverted = false;
+        this.sessionPublishConfirmed = false;
+        this.publishedCommitSha = null;
+        this.sessionBackendStatus = null;
+        this.sessionError = null;
+        this.previewData = null;
+        this.selectedClassKey = undefined;
+        this.isPublishing = false;
+        this.isSealing = false;
+        this.isReverting = false;
+        this.isLoadingPreview = false;
+        this.isResolving = false;
+        this.showMethodRepreviewConfirm = false;
+        this.showRevertPublishedConfirm = false;
+        this._continueOperationInFlight = false;
+        this._sessionInitPromise = null;
+        this._clearClassPreviewCache();
+        this._syncClassRows();
+        this._resetWorkspacePresentation();
+        this._dispatchBindingChange();
+    }
+
+    _finalizeSuccessfulRevert() {
+        this._dispatchMergeSuccess(
+            'Published Apex merge successfully reverted. The original Source GitHub Apex files have been restored.'
+        );
+        this._resetMergeStageForNewSession();
+    }
+
+    async _ensureMergeSession() {
+        if (this.mergeSessionId) {
+            return true;
+        }
+
+        if (
+            !this.comparisonId ||
+            !this.deploymentPlanId ||
+            !this._eligibleRecords.length
+        ) {
+            return false;
+        }
+
+        if (!this._sessionInitPromise) {
+            this._sessionInitPromise = this.initializeSession();
+        }
+
+        try {
+            await this._sessionInitPromise;
+        } catch (e) {
+            return false;
+        }
+
+        return Boolean(this.mergeSessionId);
+    }
+
+    handleToggleStructuralInventory() {
+        this.structuralInventoryExpanded = !this.structuralInventoryExpanded;
+        this._persistActiveWorkspaceDisclosureToCache();
+    }
+
+    handleToggleMergedMethodPreview() {
+        this.mergedMethodPreviewExpanded = !this.mergedMethodPreviewExpanded;
+        this._persistActiveWorkspaceDisclosureToCache();
     }
 
     _syncClassRows() {
@@ -300,6 +1037,8 @@ export default class ApexMergeStage extends LightningElement {
         this.isInitializing = true;
         this.sessionError = null;
         this.sessionPublishConfirmed = false;
+        this.sessionReverted = false;
+        this.sessionBackendStatus = null;
         this.publishedCommitSha = null;
 
         const eligiblePayload = this._eligibleRecords.map((record) => ({
@@ -322,7 +1061,7 @@ export default class ApexMergeStage extends LightningElement {
                 );
             }
             this.mergeSessionId = parsed.mergeSessionId;
-            await this._hydrateSessionPublishState();
+            await this._hydrateSessionFromBackend();
         } catch (error) {
             this.sessionError =
                 error?.body?.message ||
@@ -331,16 +1070,30 @@ export default class ApexMergeStage extends LightningElement {
             this._dispatchMergeError(this.sessionError);
         } finally {
             this.isInitializing = false;
+            this._sessionInitPromise = null;
         }
     }
 
-    async _hydrateSessionPublishState() {
+    async _hydrateSessionFromBackend() {
         if (!this.mergeSessionId) {
             return;
         }
 
         try {
             const statusPayload = await this._fetchMergeSessionStatus();
+            if (!statusPayload) {
+                return;
+            }
+
+            if (statusPayload.status) {
+                this.sessionBackendStatus = statusPayload.status;
+            }
+
+            if (isSessionReverted(statusPayload)) {
+                this._markSessionReverted(statusPayload);
+                return;
+            }
+
             if (isSessionPublishConfirmed(statusPayload)) {
                 const publish = statusPayload.publish || statusPayload;
                 this._markSessionPublished(publish.publishedCommitSha);
@@ -352,21 +1105,40 @@ export default class ApexMergeStage extends LightningElement {
 
     handleClassSelect(event) {
         const key = event.currentTarget.dataset.key;
-        if (!key) {
+        if (!key || key === this.selectedClassKey) {
             return;
         }
+        this._saveActiveClassWorkspaceToCache();
         this.selectedClassKey = key;
-        this.previewData = null;
+        this._restoreClassWorkspaceFromCache(key);
     }
 
     async handlePreviewFullMerge() {
+        if (this.isSessionMutationBlocked) {
+            return;
+        }
+        if (!this.mergeSessionId) {
+            const ready = await this._ensureMergeSession();
+            if (!ready) {
+                return;
+            }
+        }
         await this._previewClassMerge(FULL_MERGE_MODE);
     }
 
     async handlePreviewMethodMerge() {
+        if (this.isSessionMutationBlocked) {
+            return;
+        }
         if (this._shouldConfirmMethodRepreview()) {
             this.showMethodRepreviewConfirm = true;
             return;
+        }
+        if (!this.mergeSessionId) {
+            const ready = await this._ensureMergeSession();
+            if (!ready) {
+                return;
+            }
         }
         await this._previewClassMerge(METHOD_MERGE_MODE);
     }
@@ -377,22 +1149,37 @@ export default class ApexMergeStage extends LightningElement {
 
     async handleConfirmMethodRepreview() {
         this.showMethodRepreviewConfirm = false;
+        if (!this.mergeSessionId) {
+            const ready = await this._ensureMergeSession();
+            if (!ready) {
+                return;
+            }
+        }
         await this._previewClassMerge(METHOD_MERGE_MODE);
     }
 
     _shouldConfirmMethodRepreview() {
-        return previewRequiresRepreviewConfirmation(this.previewData);
+        return previewRequiresRepreviewConfirmation(
+            this.previewData,
+            this.selectedRow?.metadataName,
+            this.nestedClassPresentation?.rootQualifiedName
+        );
     }
 
     async _previewClassMerge(mode) {
         const row = this.selectedRow;
-        if (!row || !this.mergeSessionId) {
+        if (!row || !this.mergeSessionId || this.isSessionMutationBlocked) {
             return;
         }
 
-        this._setRowStatus(row.key, CLASS_STATUS.PREVIEWING);
+        const classKey = row.key;
+        const metadataName = row.metadataName;
+
+        this._setRowStatus(classKey, CLASS_STATUS.PREVIEWING);
         this.isLoadingPreview = true;
-        this.previewData = null;
+        if (this.selectedClassKey === classKey) {
+            this.previewData = null;
+        }
 
         try {
             const raw = await previewClassMerge({
@@ -400,7 +1187,7 @@ export default class ApexMergeStage extends LightningElement {
                 deploymentPlanId: this.deploymentPlanId,
                 mergeSessionId: this.mergeSessionId,
                 requestJson: JSON.stringify({
-                    metadataName: row.metadataName,
+                    metadataName,
                     mode
                 })
             });
@@ -408,11 +1195,29 @@ export default class ApexMergeStage extends LightningElement {
             if (parsed?.success === false) {
                 throw new Error(parsed.error || 'Preview failed.');
             }
-            this.previewData = parsed;
+
+            const workspaceState = {
+                previewData: parsed,
+                structuralInventoryExpanded: false,
+                mergedMethodPreviewExpanded: false
+            };
+            this._setClassWorkspaceCache(classKey, workspaceState);
+            this._applyWorkspaceToActiveView(classKey, workspaceState, true);
+
             const effectiveMode = resolveMergeModeFromResponse(parsed, mode);
-            this._applyPreviewRowStatus(row.key, parsed, effectiveMode);
+            this._applyPreviewRowStatus(classKey, parsed, effectiveMode);
+            if (this.selectedClassKey === classKey) {
+                if (effectiveMode === METHOD_MERGE_MODE) {
+                    this._announcePolite(this.methodPreviewSummary);
+                } else {
+                    this._announcePolite('Full class merge preview loaded.');
+                }
+            }
         } catch (error) {
-            this._setRowStatus(row.key, CLASS_STATUS.FAILED, this._errorText(error));
+            this._setRowStatus(classKey, CLASS_STATUS.FAILED, this._errorText(error));
+            if (this.selectedClassKey === classKey) {
+                this._restoreClassWorkspaceFromCache(classKey);
+            }
             this._dispatchMergeError(this._errorText(error));
         } finally {
             this.isLoadingPreview = false;
@@ -455,8 +1260,117 @@ export default class ApexMergeStage extends LightningElement {
         );
     }
 
+    async handleNestedAcceptSource(event) {
+        await this._resolveSingleNestedClass(
+            event,
+            METHOD_RESOLUTION_STRATEGY.ACCEPT_SOURCE
+        );
+    }
+
+    async handleNestedAcceptDestination(event) {
+        await this._resolveSingleNestedClass(
+            event,
+            METHOD_RESOLUTION_STRATEGY.ACCEPT_TARGET
+        );
+    }
+
+    async _resolveSingleNestedClass(event, strategy) {
+        if (this.isResolving || this.isSessionMutationBlocked) {
+            return;
+        }
+
+        const qualifiedName = event?.currentTarget?.dataset?.qualifiedName;
+        const row = this.selectedRow;
+        const nestedRow = this.nestedInventoryRows.find(
+            (entry) => entry.qualifiedName === qualifiedName
+        );
+
+        if (
+            !qualifiedName ||
+            !nestedRow ||
+            !nestedClassRowAllowsResolution(nestedRow) ||
+            !row ||
+            !this.mergeSessionId ||
+            !this.previewData ||
+            !this.isMethodMergePreview
+        ) {
+            return;
+        }
+
+        if (
+            strategy !== METHOD_RESOLUTION_STRATEGY.ACCEPT_SOURCE &&
+            strategy !== METHOD_RESOLUTION_STRATEGY.ACCEPT_TARGET
+        ) {
+            return;
+        }
+
+        const classKey = row.key;
+        const metadataName = row.metadataName;
+        const previewSnapshot = this._clonePreviewData(this.previewData);
+        const disclosureSnapshot = {
+            structuralInventoryExpanded: this.structuralInventoryExpanded,
+            mergedMethodPreviewExpanded: this.mergedMethodPreviewExpanded
+        };
+        this.isResolving = true;
+
+        try {
+            const raw = await resolveClassMerge({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                mergeSessionId: this.mergeSessionId,
+                requestJson: JSON.stringify({
+                    metadataName,
+                    nestedClassResolutions: [
+                        buildNestedClassResolutionEntry(
+                            qualifiedName,
+                            strategy
+                        )
+                    ]
+                })
+            });
+            const parsed = this._parseJson(raw);
+            if (parsed?.success === false) {
+                throw new Error(parsed.error || 'Resolve failed.');
+            }
+
+            const workspaceState = {
+                previewData: this._mergeMethodPreviewPayload(
+                    previewSnapshot,
+                    parsed
+                ),
+                ...disclosureSnapshot
+            };
+            this._setClassWorkspaceCache(classKey, workspaceState);
+            this._applyWorkspaceToActiveView(classKey, workspaceState, false);
+
+            const effectiveMode = resolveMergeModeFromResponse(
+                parsed,
+                METHOD_MERGE_MODE
+            );
+            this._applyPreviewRowStatus(classKey, parsed, effectiveMode);
+            if (this.selectedClassKey === classKey) {
+                this._announcePolite(`Nested class resolved: ${qualifiedName}.`);
+            }
+        } catch (error) {
+            const rollback = {
+                previewData: previewSnapshot,
+                ...disclosureSnapshot
+            };
+            this._setClassWorkspaceCache(classKey, rollback);
+            this._applyWorkspaceToActiveView(classKey, rollback, false);
+            if (
+                classHasUnresolvedMethodOrDeclarationConflicts(previewSnapshot)
+            ) {
+                this._setRowStatus(classKey, CLASS_STATUS.CONFLICT);
+            }
+            this._dispatchMergeError(this._errorText(error));
+        } finally {
+            this.isResolving = false;
+        }
+    }
+
     async _resolveSingleDeclaration(conflictKey, side) {
-        if (this.isResolving) {
+        if (this.isResolving || this.isSessionMutationBlocked) {
             return;
         }
 
@@ -472,7 +1386,13 @@ export default class ApexMergeStage extends LightningElement {
             return;
         }
 
-        const previewSnapshot = JSON.parse(JSON.stringify(this.previewData));
+        const classKey = row.key;
+        const metadataName = row.metadataName;
+        const previewSnapshot = this._clonePreviewData(this.previewData);
+        const disclosureSnapshot = {
+            structuralInventoryExpanded: this.structuralInventoryExpanded,
+            mergedMethodPreviewExpanded: this.mergedMethodPreviewExpanded
+        };
         this.isResolving = true;
 
         try {
@@ -481,7 +1401,7 @@ export default class ApexMergeStage extends LightningElement {
                 deploymentPlanId: this.deploymentPlanId,
                 mergeSessionId: this.mergeSessionId,
                 requestJson: JSON.stringify({
-                    metadataName: row.metadataName,
+                    metadataName,
                     declarationResolutions: [
                         buildDeclarationResolutionEntry(conflictKey, side)
                     ]
@@ -492,27 +1412,39 @@ export default class ApexMergeStage extends LightningElement {
                 throw new Error(parsed.error || 'Resolve failed.');
             }
 
-            this.previewData = {
-                ...this.previewData,
-                ...parsed,
-                mergeMode: METHOD_MERGE_MODE,
-                mergedContent:
-                    parsed.mergedContent ??
-                    parsed.mergedPreview ??
-                    previewSnapshot.mergedContent
+            const workspaceState = {
+                previewData: this._mergeMethodPreviewPayload(
+                    previewSnapshot,
+                    parsed
+                ),
+                ...disclosureSnapshot
             };
+            this._setClassWorkspaceCache(classKey, workspaceState);
+            this._applyWorkspaceToActiveView(classKey, workspaceState, false);
 
             const effectiveMode = resolveMergeModeFromResponse(
                 parsed,
                 METHOD_MERGE_MODE
             );
-            this._applyPreviewRowStatus(row.key, parsed, effectiveMode);
+            this._applyPreviewRowStatus(classKey, parsed, effectiveMode);
+            if (this.selectedClassKey === classKey) {
+                const declRow = buildDeclarationRows(
+                    workspaceState.previewData?.declarations
+                ).find((entry) => entry.conflictKey === conflictKey);
+                const declLabel = declRow?.attributeLabel || 'Declaration';
+                this._announcePolite(`${declLabel} conflict resolved.`);
+            }
         } catch (error) {
-            this.previewData = previewSnapshot;
+            const rollback = {
+                previewData: previewSnapshot,
+                ...disclosureSnapshot
+            };
+            this._setClassWorkspaceCache(classKey, rollback);
+            this._applyWorkspaceToActiveView(classKey, rollback, false);
             if (
                 classHasUnresolvedMethodOrDeclarationConflicts(previewSnapshot)
             ) {
-                this._setRowStatus(row.key, CLASS_STATUS.CONFLICT);
+                this._setRowStatus(classKey, CLASS_STATUS.CONFLICT);
             }
             this._dispatchMergeError(this._errorText(error));
         } finally {
@@ -521,24 +1453,72 @@ export default class ApexMergeStage extends LightningElement {
     }
 
     async _resolveSingleMethod(event, strategy) {
-        if (this.isResolving) {
+        if (this.isResolving || this.isSessionMutationBlocked) {
             return;
         }
 
-        const methodKey = event?.currentTarget?.dataset?.methodKey;
+        const scopedMethodKey =
+            event?.currentTarget?.dataset?.scopedMethodKey ||
+            event?.currentTarget?.dataset?.methodKey;
         const row = this.selectedRow;
+        const methodRow = findMethodRowInPresentation(
+            this.methodPresentation,
+            this.nestedInventoryRowsWithMethods,
+            scopedMethodKey
+        );
 
         if (
-            !methodKey ||
+            !scopedMethodKey ||
+            !methodRow ||
+            !methodRowAllowsResolution(
+                methodRow,
+                this.methodPresentation.rootQualifiedName,
+                indexNestedClassStatuses(this.previewData?.nestedClasses)
+            ) ||
             !row ||
             !this.mergeSessionId ||
             !this.previewData ||
             !this.isMethodMergePreview
         ) {
+            if (scopedMethodKey && !methodRow) {
+                this._dispatchMergeError(
+                    'Unable to resolve method: selected method was not found in the inventory.'
+                );
+            } else if (methodRow && methodRow.declaringClassBlocked) {
+                this._dispatchMergeError(
+                    'Resolve the nested class structural conflict before resolving methods in that class.'
+                );
+            } else if (methodRow && !methodRow.hasResolutionIdentity) {
+                this._dispatchMergeError(
+                    'Unable to resolve method: scoped method identity is missing or ambiguous.'
+                );
+            }
             return;
         }
 
-        const previewSnapshot = JSON.parse(JSON.stringify(this.previewData));
+        const resolutionEntry = buildMethodResolutionRequestEntry(
+            methodRow,
+            strategy,
+            {
+                rootQualifiedName: this.methodPresentation.rootQualifiedName,
+                allMethods: this.previewData?.methods
+            }
+        );
+
+        if (!resolutionEntry) {
+            this._dispatchMergeError(
+                'Unable to resolve method: scoped method identity is missing or ambiguous.'
+            );
+            return;
+        }
+
+        const classKey = row.key;
+        const metadataName = row.metadataName;
+        const previewSnapshot = this._clonePreviewData(this.previewData);
+        const disclosureSnapshot = {
+            structuralInventoryExpanded: this.structuralInventoryExpanded,
+            mergedMethodPreviewExpanded: this.mergedMethodPreviewExpanded
+        };
         this.isResolving = true;
 
         try {
@@ -547,10 +1527,8 @@ export default class ApexMergeStage extends LightningElement {
                 deploymentPlanId: this.deploymentPlanId,
                 mergeSessionId: this.mergeSessionId,
                 requestJson: JSON.stringify({
-                    metadataName: row.metadataName,
-                    methodResolutions: [
-                        buildMethodResolutionEntry(methodKey, strategy)
-                    ]
+                    metadataName,
+                    methodResolutions: [resolutionEntry]
                 })
             });
             const parsed = this._parseJson(raw);
@@ -558,27 +1536,35 @@ export default class ApexMergeStage extends LightningElement {
                 throw new Error(parsed.error || 'Resolve failed.');
             }
 
-            this.previewData = {
-                ...this.previewData,
-                ...parsed,
-                mergeMode: METHOD_MERGE_MODE,
-                mergedContent:
-                    parsed.mergedContent ??
-                    parsed.mergedPreview ??
-                    this.previewData.mergedContent
+            const workspaceState = {
+                previewData: this._mergeMethodPreviewPayload(
+                    previewSnapshot,
+                    parsed
+                ),
+                ...disclosureSnapshot
             };
+            this._setClassWorkspaceCache(classKey, workspaceState);
+            this._applyWorkspaceToActiveView(classKey, workspaceState, false);
 
             const effectiveMode = resolveMergeModeFromResponse(
                 parsed,
                 METHOD_MERGE_MODE
             );
-            this._applyPreviewRowStatus(row.key, parsed, effectiveMode);
+            this._applyPreviewRowStatus(classKey, parsed, effectiveMode);
+            if (this.selectedClassKey === classKey) {
+                this._announcePolite(`Method resolved: ${methodRow.signature}.`);
+            }
         } catch (error) {
-            this.previewData = previewSnapshot;
+            const rollback = {
+                previewData: previewSnapshot,
+                ...disclosureSnapshot
+            };
+            this._setClassWorkspaceCache(classKey, rollback);
+            this._applyWorkspaceToActiveView(classKey, rollback, false);
             if (
                 classHasUnresolvedMethodOrDeclarationConflicts(previewSnapshot)
             ) {
-                this._setRowStatus(row.key, CLASS_STATUS.CONFLICT);
+                this._setRowStatus(classKey, CLASS_STATUS.CONFLICT);
             }
             this._dispatchMergeError(this._errorText(error));
         } finally {
@@ -596,10 +1582,22 @@ export default class ApexMergeStage extends LightningElement {
 
     async _resolveWithStrategy(strategy) {
         const row = this.selectedRow;
-        if (!row || !this.mergeSessionId || !this.previewData) {
+        if (
+            !row ||
+            !this.mergeSessionId ||
+            !this.previewData ||
+            this.isSessionMutationBlocked
+        ) {
             return;
         }
 
+        const classKey = row.key;
+        const metadataName = row.metadataName;
+        const previewSnapshot = this._clonePreviewData(this.previewData);
+        const disclosureSnapshot = {
+            structuralInventoryExpanded: this.structuralInventoryExpanded,
+            mergedMethodPreviewExpanded: this.mergedMethodPreviewExpanded
+        };
         this.isResolving = true;
 
         try {
@@ -608,7 +1606,7 @@ export default class ApexMergeStage extends LightningElement {
                 deploymentPlanId: this.deploymentPlanId,
                 mergeSessionId: this.mergeSessionId,
                 requestJson: JSON.stringify({
-                    metadataName: row.metadataName,
+                    metadataName,
                     mode: 'FULL',
                     resolutionStrategy: strategy
                 })
@@ -618,20 +1616,34 @@ export default class ApexMergeStage extends LightningElement {
                 throw new Error(parsed.error || 'Resolve failed.');
             }
 
-            this.previewData = {
-                ...this.previewData,
-                ...parsed,
-                mergedContent:
-                    parsed.mergedContent || parsed.mergedPreview || ''
+            const workspaceState = {
+                previewData: {
+                    ...previewSnapshot,
+                    ...parsed,
+                    mergedContent:
+                        parsed.mergedContent || parsed.mergedPreview || ''
+                },
+                ...disclosureSnapshot
             };
+            this._setClassWorkspaceCache(classKey, workspaceState);
+            this._applyWorkspaceToActiveView(classKey, workspaceState, false);
 
             const effectiveMode = resolveMergeModeFromResponse(
                 parsed,
                 FULL_MERGE_MODE
             );
-            this._applyPreviewRowStatus(row.key, parsed, effectiveMode);
+            this._applyPreviewRowStatus(classKey, parsed, effectiveMode);
+            if (this.selectedClassKey === classKey) {
+                this._announcePolite('Full class merge conflict resolved.');
+            }
         } catch (error) {
-            this._setRowStatus(row.key, CLASS_STATUS.FAILED, this._errorText(error));
+            const rollback = {
+                previewData: previewSnapshot,
+                ...disclosureSnapshot
+            };
+            this._setClassWorkspaceCache(classKey, rollback);
+            this._applyWorkspaceToActiveView(classKey, rollback, false);
+            this._setRowStatus(classKey, CLASS_STATUS.FAILED, this._errorText(error));
             this._dispatchMergeError(this._errorText(error));
         } finally {
             this.isResolving = false;
@@ -658,11 +1670,91 @@ export default class ApexMergeStage extends LightningElement {
         this._dispatchBindingChange();
     }
 
+    handleRevertMergeRequest() {
+        if (!this.showRevertMergeAction || this.isReverting) {
+            return;
+        }
+        this.showRevertPublishedConfirm = true;
+    }
+
+    handleCancelRevertPublished() {
+        this.showRevertPublishedConfirm = false;
+    }
+
+    async handleConfirmRevertPublished() {
+        this.showRevertPublishedConfirm = false;
+
+        if (
+            !this.mergeSessionId ||
+            this.isReverting ||
+            this.sessionReverted
+        ) {
+            return;
+        }
+
+        this.isReverting = true;
+        let parsed = null;
+
+        try {
+            const raw = await revertPublishedMerge({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                mergeSessionId: this.mergeSessionId,
+                requestJson: JSON.stringify({})
+            });
+            parsed = this._parseJson(raw);
+
+            if (isRevertResponseConfirmed(parsed)) {
+                this._finalizeSuccessfulRevert();
+                return;
+            }
+
+            if (parsed?.success === false) {
+                const reconciled = await this._reconcileRevertViaSessionStatus();
+                if (reconciled) {
+                    return;
+                }
+                throw new Error(
+                    parsed.error ||
+                        parsed.code ||
+                        'Unable to revert published merge.'
+                );
+            }
+
+            const reconciled = await this._reconcileRevertViaSessionStatus();
+            if (!reconciled) {
+                throw new Error(
+                    'Revert did not complete. Session status is unavailable or inconclusive.'
+                );
+            }
+        } catch (error) {
+            if (isRevertOutcomeAmbiguous(error, parsed)) {
+                const reconciled = await this._reconcileRevertViaSessionStatus();
+                if (reconciled) {
+                    return;
+                }
+                throw new Error(
+                    'Revert outcome is unknown. Could not confirm revert from the merge session.'
+                );
+            }
+
+            const reconciled = await this._reconcileRevertViaSessionStatus();
+            if (reconciled) {
+                return;
+            }
+
+            this._dispatchMergeError(this._errorText(error));
+        } finally {
+            this.isReverting = false;
+        }
+    }
+
     async handleContinueToReview() {
         if (
             !this.allClassesSealed ||
-            !this.mergeSessionId ||
-            this._continueOperationInFlight
+            this._continueOperationInFlight ||
+            this.sessionReverted ||
+            this.isSessionMutationBlocked
         ) {
             return;
         }
@@ -670,12 +1762,24 @@ export default class ApexMergeStage extends LightningElement {
         this._continueOperationInFlight = true;
 
         try {
+            if (!this.mergeSessionId) {
+                const ready = await this._ensureMergeSession();
+                if (!ready || !this.mergeSessionId) {
+                    return;
+                }
+            }
+
             const methodPublishNames =
                 collectMethodPublishMetadataNames(this.classRows);
             const requiresPublish = methodPublishNames.length > 0;
+            const publishPending =
+                requiresPublish && !this.sessionPublishConfirmed;
 
-            if (requiresPublish && !this.sessionPublishConfirmed) {
+            if (publishPending) {
                 await this._ensureMethodPublishComplete(methodPublishNames);
+                if (this.sessionPublishConfirmed) {
+                    return;
+                }
             }
 
             await this._sealMergeSessionAndComplete();
@@ -766,8 +1870,16 @@ export default class ApexMergeStage extends LightningElement {
         }
 
         if (statusPayload.status === SESSION_STATUS.SEALED) {
+            this.sessionBackendStatus = SESSION_STATUS.SEALED;
             throw new Error(
                 'Merge session is already sealed. Refresh the page and continue to Deployment Review if merge completed.'
+            );
+        }
+
+        if (isSessionReverted(statusPayload)) {
+            this._markSessionReverted(statusPayload);
+            throw new Error(
+                'Merge session has been reverted and cannot be published or sealed.'
             );
         }
 
@@ -798,7 +1910,7 @@ export default class ApexMergeStage extends LightningElement {
                 return null;
             }
 
-            if (parsed.success === false && !parsed.publish) {
+            if (parsed.success === false && !parsed.publish && !parsed.revert) {
                 return null;
             }
 
@@ -806,6 +1918,43 @@ export default class ApexMergeStage extends LightningElement {
         } catch (e) {
             return null;
         }
+    }
+
+    async _reconcileRevertViaSessionStatus() {
+        const statusPayload = await this._fetchMergeSessionStatus();
+
+        if (!statusPayload) {
+            return false;
+        }
+
+        if (statusPayload.status) {
+            this.sessionBackendStatus = statusPayload.status;
+        }
+
+        if (isSessionReverted(statusPayload)) {
+            this._finalizeSuccessfulRevert();
+            return true;
+        }
+
+        return false;
+    }
+
+    _markSessionRevertedFromResponse(parsed) {
+        if (parsed?.status) {
+            this.sessionBackendStatus = parsed.status;
+        }
+        this.sessionReverted = true;
+        this.sessionPublishConfirmed = false;
+        this.publishedCommitSha = null;
+    }
+
+    _markSessionReverted(statusPayload) {
+        if (statusPayload?.status) {
+            this.sessionBackendStatus = statusPayload.status;
+        }
+        this.sessionReverted = true;
+        this.sessionPublishConfirmed = false;
+        this.publishedCommitSha = null;
     }
 
     _markSessionPublished(publishedCommitSha) {
@@ -820,6 +1969,12 @@ export default class ApexMergeStage extends LightningElement {
     }
 
     async _sealMergeSessionAndComplete() {
+        if (this.sessionReverted || this.isSessionMutationBlocked) {
+            throw new Error(
+                'Cannot seal a reverted or locked merge session.'
+            );
+        }
+
         this.isSealing = true;
 
         try {
@@ -937,6 +2092,18 @@ export default class ApexMergeStage extends LightningElement {
                 mode: 'dismissable'
             })
         );
+        this._announcePolite(message);
+    }
+
+    _announcePolite(message) {
+        const text = String(message || '').trim();
+        if (!text) {
+            return;
+        }
+        this.liveRegionMessage = '';
+        Promise.resolve().then(() => {
+            this.liveRegionMessage = text;
+        });
     }
 
     stopStatusPolling() {

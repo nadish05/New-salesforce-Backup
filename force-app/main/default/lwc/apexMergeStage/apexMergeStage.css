@@ -1,28 +1,499 @@
-.merge-preview-pane {
-    max-height: 20rem;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-    background: var(--lwc-colorBackground, #f3f3f3);
-    padding: 0.75rem;
-    border-radius: 0.25rem;
-    font-family: monospace;
-    font-size: 0.75rem;
+.apex-merge-stage {
+    --apex-navy: #172554;
+    --apex-accent: #465fff;
+    --apex-accent-hover: #3647d9;
+    --apex-success: #16856b;
+    --apex-warning: #b7791f;
+    --apex-danger: #c2414b;
+    --apex-page-bg: #f5f7fb;
+    --apex-card-bg: #ffffff;
+    --apex-text: #172033;
+    --apex-text-secondary: #64748b;
+    --apex-border: #e2e8f0;
+    --apex-code-surface: #111827;
+    --apex-code-text: #e2e8f0;
+    --apex-code-muted: #94a3b8;
+    --apex-nav-selected: #eef2ff;
+    --apex-nav-hover: #f8fafc;
+    --apex-radius: 10px;
+    --apex-radius-sm: 6px;
+    --apex-font-mono: ui-monospace, 'SFMono-Regular', 'Consolas', 'Liberation Mono',
+        monospace;
+
+    max-width: 100%;
+    overflow-x: hidden;
+    color: var(--apex-text);
+    background: var(--apex-card-bg);
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius);
+    box-shadow: 0 1px 2px rgba(23, 37, 84, 0.04);
 }
 
+.apex-merge-stage .section-card-body {
+    background: var(--apex-page-bg);
+}
+
+.apex-merge-header {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 1rem 1.25rem;
+    background: var(--apex-card-bg);
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.apex-merge-title {
+    margin: 0;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--apex-navy);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.apex-merge-subtitle {
+    margin: 0;
+    color: var(--apex-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+/* —— Readiness strip —— */
+.apex-readiness-strip {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+    padding: 0.625rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius);
+    background: var(--apex-card-bg);
+}
+
+@media (min-width: 48rem) {
+    .apex-readiness-strip {
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+.apex-readiness-lane-title {
+    margin: 0 0 0.2rem;
+    font-size: 0.625rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--apex-text-secondary);
+}
+
+.apex-readiness-lane-value {
+    margin: 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--apex-text);
+}
+
+.apex-readiness-lane_success,
+.apex-readiness-lane_warning,
+.apex-readiness-lane_blocked,
+.apex-readiness-lane_neutral {
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--apex-radius-sm);
+    border: 1px solid var(--apex-border);
+    background: var(--apex-card-bg);
+    box-shadow: inset 3px 0 0 0 transparent;
+}
+
+.apex-readiness-lane_success {
+    background: #f0fdf8;
+    border-color: #d1fae5;
+    box-shadow: inset 3px 0 0 0 var(--apex-success);
+}
+
+.apex-readiness-lane_success .apex-readiness-lane-value {
+    color: var(--apex-success);
+}
+
+.apex-readiness-lane_warning {
+    background: #fffbeb;
+    border-color: #fef3c7;
+    box-shadow: inset 3px 0 0 0 var(--apex-warning);
+}
+
+.apex-readiness-lane_warning .apex-readiness-lane-value {
+    color: #9a6700;
+}
+
+.apex-readiness-lane_blocked {
+    background: #fef7f7;
+    border-color: #fee2e2;
+    box-shadow: inset 3px 0 0 0 var(--apex-danger);
+}
+
+.apex-readiness-lane_blocked .apex-readiness-lane-value {
+    color: var(--apex-danger);
+}
+
+.apex-readiness-lane_neutral {
+    background: #f8fafc;
+    border-color: var(--apex-border);
+    box-shadow: inset 3px 0 0 0 #94a3b8;
+}
+
+.apex-readiness-lane_neutral .apex-readiness-lane-value {
+    color: var(--apex-text-secondary);
+}
+
+/* —— Workspace grid —— */
+.apex-merge-workspace {
+    display: grid;
+    grid-template-columns: minmax(11.5rem, 16rem) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+}
+
+@media (max-width: 47.99rem) {
+    .apex-merge-workspace {
+        grid-template-columns: 1fr;
+    }
+}
+
+.apex-merge-nav-col {
+    min-width: 0;
+    position: sticky;
+    top: 0.5rem;
+    align-self: start;
+    padding: 0.25rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius-sm);
+    background: var(--apex-card-bg);
+}
+
+.apex-merge-class-list .slds-item {
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.apex-merge-class-list .slds-item:last-child {
+    border-bottom: none;
+}
+
+.apex-merge-detail-col {
+    min-width: 0;
+    padding: 0.25rem 0.125rem;
+}
+
+.apex-merge-class-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin-bottom: 0.75rem;
+    padding-bottom: 0.625rem;
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.apex-merge-preview-actions {
+    flex-shrink: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+}
+
+/* Preview action buttons (presentation; handlers unchanged) */
+.apex-merge-stage .apex-merge-preview-btn {
+    --slds-c-button-neutral-color-background: var(--apex-card-bg);
+    --slds-c-button-neutral-color-border: var(--apex-border);
+    --slds-c-button-text-color: var(--apex-navy);
+}
+
+.apex-merge-stage .apex-merge-preview-btn_active {
+    --slds-c-button-neutral-color-background: var(--apex-accent);
+    --slds-c-button-neutral-color-border: var(--apex-accent);
+    --slds-c-button-text-color: #ffffff;
+}
+
+.apex-merge-stage .apex-merge-preview-btn:hover:not([disabled]) {
+    --slds-c-button-neutral-color-background: var(--apex-nav-hover);
+}
+
+.apex-merge-stage
+    .apex-merge-preview-btn_active:hover:not([disabled]) {
+    --slds-c-button-neutral-color-background: var(--apex-accent-hover);
+    --slds-c-button-neutral-color-border: var(--apex-accent-hover);
+}
+
+/* —— Class navigation —— */
 .merge-class-row {
     display: flex;
     justify-content: space-between;
     width: 100%;
     align-items: center;
+    gap: 0.625rem;
+    padding: 0.5rem 0.625rem;
+    border-radius: var(--apex-radius-sm);
+    text-align: left;
+    border: 1px solid transparent;
+    background: var(--apex-card-bg);
+    color: var(--apex-text);
+    transition: background 0.15s ease, border-color 0.15s ease,
+        box-shadow 0.15s ease;
+}
+
+.merge-class-row:hover {
+    background: var(--apex-nav-hover);
+}
+
+.merge-class-row_selected {
+    background: var(--apex-nav-selected);
+    border-color: #c7d2fe;
+    box-shadow: inset 3px 0 0 0 var(--apex-accent);
+    font-weight: 600;
+}
+
+.merge-class-row:focus-visible {
+    outline: 2px solid var(--apex-accent);
+    outline-offset: 2px;
+}
+
+.merge-class-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    font-size: 0.8125rem;
+    color: var(--apex-text);
+}
+
+.apex-merge-nav-col .slds-badge {
+    flex-shrink: 0;
+    font-size: 0.5625rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    padding: 0.15rem 0.35rem;
+    border-radius: 4px;
+    line-height: 1.3;
+    text-transform: uppercase;
+}
+
+.apex-merge-nav-col .slds-theme_warning {
+    background: #fff8eb;
+    color: #9a6700;
+}
+
+.apex-merge-nav-col .slds-theme_error {
+    background: #fef2f2;
+    color: var(--apex-danger);
+}
+
+.apex-merge-nav-col .slds-theme_success {
+    background: #ecfdf5;
+    color: var(--apex-success);
+}
+
+.apex-merge-nav-col .slds-theme_info {
+    background: #eff6ff;
+    color: var(--apex-accent);
+}
+
+/* —— Conflict workspace —— */
+.workspace-panel_conflicts {
+    margin-top: 0.5rem;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius);
+    background: var(--apex-card-bg);
+    box-shadow: inset 3px 0 0 0 var(--apex-warning);
+}
+
+.workspace-section-label {
+    margin: 0 0 0.5rem;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--apex-navy);
+}
+
+.workspace-subsection-label {
+    margin: 0.65rem 0 0.35rem;
+    font-size: 0.625rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--apex-text-secondary);
+}
+
+.workspace-field-label {
+    font-weight: 600;
+    margin-right: 0.25rem;
+    color: var(--apex-text-secondary);
+    font-size: 0.75rem;
+}
+
+.workspace-conflict-header {
+    gap: 0.625rem;
+}
+
+.workspace-resolved-heading {
+    margin-top: 0.875rem;
+    padding-top: 0.5rem;
+    border-top: 1px dashed var(--apex-border);
+    color: var(--apex-success);
+}
+
+.workspace-resolved-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.workspace-resolved-row {
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.workspace-resolved-row:last-child {
+    border-bottom: none;
+}
+
+.workspace-structural-toggle {
+    margin: 0.625rem 0;
+}
+
+.workspace-merged-preview {
+    margin-bottom: 0.75rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius-sm);
+    background: var(--apex-card-bg);
+}
+
+.workspace-merged-preview__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 0.5rem;
 }
 
-.method-inventory-section {
-    border-top: 1px solid var(--lwc-colorBorder, #dddbda);
-    padding-top: 0.75rem;
+/* —— Method compare table —— */
+.workspace-method-compare {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    margin-top: 0.35rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius-sm);
+    overflow: hidden;
+    background: var(--apex-card-bg);
 }
 
+.workspace-method-compare__head .method-name {
+    display: block;
+    font-weight: 700;
+    font-size: 0.875rem;
+    color: var(--apex-text);
+}
+
+.workspace-method-compare__head .method-signature {
+    margin-top: 0.125rem;
+    color: var(--apex-text-secondary);
+}
+
+.workspace-method-compare th,
+.workspace-method-compare td {
+    vertical-align: top;
+    padding: 0.35rem 0.45rem;
+    width: 33.33%;
+    border-top: 1px solid var(--apex-border);
+}
+
+.workspace-method-compare__row td,
+.workspace-method-compare__actions td {
+    border-top: none;
+    padding: 0.5rem 0.625rem;
+    background: #fafbff;
+}
+
+.workspace-method-compare th {
+    font-size: 0.5625rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--apex-text-secondary);
+    background: #f8fafc;
+    border-top: 1px solid var(--apex-border);
+}
+
+.workspace-diff_col-source {
+    background: rgba(70, 95, 255, 0.06);
+}
+
+.workspace-diff_col-dest {
+    background: rgba(22, 133, 107, 0.06);
+}
+
+.declaration-value-grid_inline {
+    grid-template-columns: 1fr 1fr;
+    gap: 0.25rem 0.75rem;
+}
+
+/* —— Section hierarchy —— */
+.workspace-section-anchor {
+    margin: 0.75rem 0 0.25rem;
+    padding-top: 0.25rem;
+}
+
+.apex-merge-section-heading {
+    margin: 0;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--apex-navy);
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.apex-merge-detail-header {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.apex-merge-selected-class {
+    margin: 0;
+    word-break: break-word;
+    color: var(--apex-navy);
+    font-weight: 700;
+}
+
+.apex-merge-mode-line {
+    margin: 0.2rem 0 0;
+    color: var(--apex-text-secondary);
+    font-size: 0.75rem;
+}
+
+.method-inventory-section {
+    border-top: none;
+    padding-top: 0.25rem;
+}
+
+.workspace-structural-section .method-inventory-row {
+    padding: 0.4rem 0;
+    margin-bottom: 0.15rem;
+}
+
+.workspace-structural-section .method-inventory-header {
+    align-items: center;
+}
+
+.workspace-structural-section .method-signature {
+    font-size: 0.6875rem;
+    margin-top: 0;
+    color: var(--apex-text-secondary);
+}
+
+/* —— Inventory rows —— */
 .method-inventory-list {
     list-style: none;
     padding: 0;
@@ -30,18 +501,26 @@
 }
 
 .method-inventory-row {
-    padding: 0.75rem 0;
+    padding: 0.625rem 0;
+}
+
+.root-methods-list .method-inventory-row {
+    padding: 0.625rem 0.75rem;
+    margin-bottom: 0.5rem;
+    border-radius: var(--apex-radius-sm);
+    border: 1px solid var(--apex-border);
+    background: var(--apex-card-bg);
 }
 
 .method-inventory-row_conflict {
-    background: rgba(194, 57, 52, 0.06);
-    border-left: 3px solid var(--lwc-colorBorderError, #c23934);
+    background: #fffbeb;
+    border-left: 3px solid var(--apex-warning);
     padding-left: 0.75rem;
     margin-bottom: 0.5rem;
 }
 
 .method-inventory-row_resolved {
-    border-left: 3px solid var(--lwc-colorBorderSuccess, #2e844a);
+    border-left: 3px solid var(--apex-success);
     padding-left: 0.75rem;
     margin-bottom: 0.5rem;
 }
@@ -49,59 +528,83 @@
 .method-resolution-choice {
     margin-top: 0.25rem;
     font-weight: 600;
+    color: var(--apex-text);
+    font-size: 0.75rem;
 }
 
 .method-resolve-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.25rem;
-}
-
-.method-repreview-modal {
-    z-index: 9001;
-}
-
-.publish-status-line {
-    text-align: right;
-    color: #2e844a;
+    gap: 0.375rem;
+    margin-top: 0.35rem;
 }
 
 .method-inventory-header {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     gap: 0.5rem;
-}
-
-.declaration-value-grid {
-    display: grid;
-    gap: 0.25rem;
-}
-
-.declaration-sharing-warning {
-    margin-top: 0.25rem;
+    flex-wrap: wrap;
 }
 
 .method-name {
     font-weight: 600;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    min-width: 0;
+    color: var(--apex-text);
 }
 
 .method-signature {
     margin-top: 0.125rem;
-    font-family: monospace;
-    font-size: 0.7rem;
+    font-family: var(--apex-font-mono);
+    font-size: 0.6875rem;
+    color: var(--apex-text-secondary);
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
-.method-impl-grid {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 0.75rem;
+/* Badges in workspace (compact) */
+.apex-merge-stage .method-inventory-header .slds-badge,
+.apex-merge-stage .workspace-method-compare .slds-badge {
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    padding: 0.125rem 0.375rem;
+    border-radius: 4px;
 }
 
-@media (min-width: 48rem) {
-    .method-impl-grid {
-        grid-template-columns: repeat(3, 1fr);
-    }
+.apex-merge-stage .slds-theme_error {
+    background: #fef2f2;
+    color: var(--apex-danger);
+}
+
+/* —— Code surfaces —— */
+.merge-preview-pane {
+    max-height: 20rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--apex-code-surface);
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--apex-radius-sm);
+    font-family: var(--apex-font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.55;
+    max-width: 100%;
+    border: 1px solid #1f2937;
+    color: var(--apex-code-text);
+    margin: 0;
+}
+
+.merge-preview-pane:focus-visible {
+    outline: 2px solid var(--apex-accent);
+    outline-offset: 2px;
+}
+
+.merge-preview-pane_compact {
+    max-height: 14rem;
+    margin-top: 0.35rem;
 }
 
 .method-impl-pane {
@@ -109,6 +612,223 @@
     margin-top: 0.25rem;
 }
 
+.method-impl-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.625rem;
+    min-width: 0;
+}
+
 .method-impl-block .slds-text-title_caps {
-    font-size: 0.65rem;
+    font-size: 0.5625rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: var(--apex-text-secondary);
+    margin-bottom: 0.25rem;
+}
+
+/* —— Footer —— */
+.apex-merge-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 1rem;
+    padding: 0.75rem 0.25rem;
+    border-top: 1px solid var(--apex-border);
+    background: var(--apex-card-bg);
+    box-shadow: 0 -6px 16px rgba(23, 37, 84, 0.06);
+}
+
+.apex-merge-footer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.apex-merge-revert-btn {
+    font-weight: 600;
+}
+
+.apex-merge-reverted-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0 0 0.35rem;
+    padding: 0.5rem 0.625rem;
+    border-radius: var(--apex-radius-sm);
+    border: 1px solid #fecaca;
+    background: #fef7f7;
+}
+
+.apex-merge-reverted-badge {
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--apex-danger);
+}
+
+.apex-merge-reverted-text {
+    font-size: 0.75rem;
+    color: var(--apex-text);
+    line-height: 1.4;
+}
+
+.apex-revert-publish-modal {
+    z-index: 9002;
+}
+
+.apex-merge-footer-status {
+    flex: 1 1 auto;
+    min-width: 12rem;
+}
+
+.apex-merge-footer-hint {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--apex-text-secondary);
+    line-height: 1.4;
+}
+
+.apex-merge-stage .apex-merge-footer lightning-button[variant='success'] {
+    --slds-c-button-brand-color-background: var(--apex-accent);
+    --slds-c-button-brand-color-border: var(--apex-accent);
+    --slds-c-button-brand-color-background-hover: var(--apex-accent-hover);
+}
+
+.publish-status-line {
+    text-align: right;
+    color: var(--apex-success);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+/* —— Nested / declaration helpers —— */
+.declaration-value-grid {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.declaration-sharing-warning {
+    margin-top: 0.25rem;
+    color: var(--apex-warning);
+    font-size: 0.75rem;
+}
+
+.nested-inventory-row_depth-0 {
+    padding-left: 0;
+}
+
+.nested-inventory-row_depth-1 {
+    padding-left: 0.5rem;
+}
+
+.nested-inventory-row_depth-2 {
+    padding-left: 1.25rem;
+}
+
+.nested-inventory-row_depth-3 {
+    padding-left: 2rem;
+}
+
+.nested-inventory-row_depth-4 {
+    padding-left: 2.75rem;
+}
+
+.nested-inventory-row_depth-5 {
+    padding-left: 3.5rem;
+}
+
+.nested-inventory-row_depth-6,
+.nested-inventory-row_depth-7,
+.nested-inventory-row_depth-8 {
+    padding-left: 4.25rem;
+}
+
+.nested-inventory-row_warning {
+    background: #fffbeb;
+    border-left: 3px solid var(--apex-warning);
+    padding-left: 0.75rem;
+    margin-bottom: 0.5rem;
+}
+
+.nested-inventory-warnings {
+    border-top: none;
+    padding-top: 0.25rem;
+}
+
+.nested-methods-block {
+    border-left: 2px solid var(--apex-border);
+    padding-left: 0.75rem;
+    margin-top: 0.5rem;
+}
+
+.nested-class-section .method-inventory-row {
+    border-radius: var(--apex-radius-sm);
+}
+
+.method-inventory-warning-block {
+    border-top: 1px dashed var(--apex-border);
+    padding-top: 0.75rem;
+}
+
+.merged-preview-block {
+    min-width: 0;
+}
+
+.apex-merge-empty-state {
+    margin: 0;
+    padding: 0.75rem;
+    border-radius: var(--apex-radius-sm);
+    background: var(--apex-card-bg);
+    border: 1px dashed var(--apex-border);
+    color: var(--apex-text-secondary);
+}
+
+.method-repreview-modal {
+    z-index: 9001;
+}
+
+.method-repreview-summary {
+    margin-left: 1rem;
+    color: var(--apex-text);
+}
+
+.apex-merge-live-region {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+}
+
+@media (min-width: 48rem) {
+    .method-impl-grid {
+        grid-template-columns: repeat(3, 1fr);
+    }
+
+    .apex-merge-preview-actions {
+        flex-wrap: nowrap;
+    }
+}
+
+@media (max-width: 47.99rem) {
+    .merge-class-row {
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .apex-merge-footer {
+        text-align: left !important;
+    }
+
+    .method-resolve-actions lightning-button {
+        width: 100%;
+    }
 }

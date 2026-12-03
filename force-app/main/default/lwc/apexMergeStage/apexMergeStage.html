@@ -1,13 +1,24 @@
 <template>
-    <div class="apex-merge-stage section-card slds-m-bottom_medium">
-        <div class="section-card-header">
-            <span class="section-card-title">Apex Merge</span>
-            <span class="slds-text-body_small slds-text-color_weak">
+    <div
+        class="apex-merge-stage section-card slds-m-bottom_medium"
+        aria-labelledby="apex-merge-heading">
+        <div class="section-card-header apex-merge-header">
+            <h2 id="apex-merge-heading" class="section-card-title apex-merge-title">
+                Apex Merge
+            </h2>
+            <p class="apex-merge-subtitle slds-text-body_small">
                 Full-class or method-level merge preview for modified Apex before Deployment Review
-            </span>
+            </p>
         </div>
 
         <div class="section-card-body slds-p-around_medium">
+            <div
+                class="slds-assistive-text apex-merge-live-region"
+                aria-live="polite"
+                aria-atomic="true">
+                {liveRegionMessage}
+            </div>
+
             <template if:true={isInitializing}>
                 <lightning-spinner
                     alternative-text="Initializing merge session">
@@ -15,24 +26,65 @@
             </template>
 
             <template if:true={sessionError}>
-                <span class="slds-text-color_error">{sessionError}</span>
+                <p class="slds-text-color_error apex-merge-error" role="alert">
+                    {sessionError}
+                </p>
+            </template>
+
+            <template if:false={hasEligibleClasses}>
+                <p class="slds-text-body_regular apex-merge-empty-state" role="status">
+                    No eligible Apex classes are available for merge in this comparison.
+                </p>
             </template>
 
             <template if:true={hasEligibleClasses}>
-                <div class="slds-grid slds-gutters slds-wrap">
-                    <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-3">
-                        <ul class="slds-has-dividers_bottom-space">
-                            <template for:each={classRows} for:item="row">
+                <template if:true={showMethodReadinessStrip}>
+                    <section
+                        class="apex-readiness-strip slds-m-bottom_medium"
+                        aria-label="Method merge readiness indicators">
+                        <div class={readinessConflictToneClass}>
+                            <h3 class="apex-readiness-lane-title">Conflict resolution</h3>
+                            <p class="apex-readiness-lane-value" role="status">
+                                {readinessConflictLabel}
+                            </p>
+                        </div>
+                        <div class={readinessNestedStructureToneClass}>
+                            <h3 class="apex-readiness-lane-title">Nested structure</h3>
+                            <p class="apex-readiness-lane-value" role="status">
+                                {readinessNestedStructureLabel}
+                            </p>
+                        </div>
+                        <div class={readinessCompositionToneClass}>
+                            <h3 class="apex-readiness-lane-title">Overall composition</h3>
+                            <p class="apex-readiness-lane-value" role="status">
+                                {readinessCompositionLabel}
+                            </p>
+                        </div>
+                    </section>
+                </template>
+
+                <div class="apex-merge-layout apex-merge-workspace">
+                    <div class="apex-merge-nav-col">
+                        <nav aria-label="Eligible Apex classes for merge">
+                        <ul class="slds-has-dividers_bottom-space apex-merge-class-list">
+                            <template for:each={navigableClassRows} for:item="row">
                                 <li key={row.key} class="slds-item">
                                     <button
                                         type="button"
-                                        class="slds-button slds-button_reset slds-text-link merge-class-row"
+                                        class={row.navButtonClass}
                                         data-key={row.key}
+                                        aria-label={row.navAriaLabel}
+                                        aria-current={row.ariaCurrent}
                                         onclick={handleClassSelect}>
-                                        <span class="slds-truncate" title={row.metadataName}>
+                                        <span class="merge-class-name" title={row.metadataName}>
                                             {row.metadataName}
                                         </span>
-                                        <span class={row.badgeClass}>{row.statusLabel}</span>
+                                        <span
+                                            class={row.badgeClass}
+                                            role="status"
+                                            title={row.statusBadgeTitle}>
+                                            {row.statusLabel}
+                                        </span>
                                     </button>
                                     <template if:true={row.errorMessage}>
                                         <p class="slds-text-color_error slds-text-body_small">
@@ -42,34 +94,85 @@
                                 </li>
                             </template>
                         </ul>
+                        </nav>
                     </div>
 
-                    <div class="slds-col slds-size_1-of-1 slds-medium-size_2-of-3">
+                    <div class="apex-merge-detail-col" aria-busy={isDetailPanelBusy}>
                         <template if:true={selectedRow}>
-                            <p class="slds-text-heading_small slds-m-bottom_small">
-                                {selectedRow.metadataName}
-                            </p>
-                            <div class="slds-button-group" role="group">
+                            <header class="apex-merge-detail-header apex-merge-class-toolbar">
+                                <h3 class="slds-text-heading_small apex-merge-selected-class">
+                                    {selectedRow.metadataName}
+                                </h3>
+                                <p class="slds-text-body_small apex-merge-mode-line">
+                                    {selectedClassContextLine}
+                                </p>
+                            </header>
+                            <div
+                                class="slds-button-group apex-merge-preview-actions"
+                                role="group"
+                                aria-label="Merge preview actions">
                                 <lightning-button
                                     label="Full Class Merge Preview"
-                                    variant="brand"
+                                    variant="neutral"
+                                    class={fullPreviewActionClass}
                                     onclick={handlePreviewFullMerge}
-                                    disabled={isLoadingPreview}>
+                                    disabled={isPreviewFullMergeDisabled}>
                                 </lightning-button>
                                 <lightning-button
                                     label="Method Merge Preview"
                                     variant="neutral"
-                                    class="slds-m-left_x-small"
+                                    class={methodPreviewActionClass}
                                     onclick={handlePreviewMethodMerge}
                                     disabled={isMethodPreviewActionDisabled}>
                                 </lightning-button>
                             </div>
+
+                            <template if:true={showRevertPublishedConfirm}>
+                                <section
+                                    class="slds-modal slds-fade-in-open apex-revert-publish-modal"
+                                    role="dialog"
+                                    aria-modal="true"
+                                    aria-labelledby="revert-publish-heading"
+                                    aria-describedby="revert-publish-description">
+                                    <div class="slds-modal__container">
+                                        <header class="slds-modal__header">
+                                            <h2
+                                                id="revert-publish-heading"
+                                                class="slds-text-heading_medium">
+                                                Revert Published Merge?
+                                            </h2>
+                                        </header>
+                                        <div class="slds-modal__content slds-p-around_medium">
+                                            <p
+                                                id="revert-publish-description"
+                                                class="slds-text-body_regular">
+                                                This will restore the published Apex classes in the Source GitHub branch to their exact state before this merge publish. The Destination branch and both Salesforce orgs will remain unchanged. This merge session will become permanently REVERTED and cannot be reused.
+                                            </p>
+                                        </div>
+                                        <footer class="slds-modal__footer">
+                                            <lightning-button
+                                                label="Cancel"
+                                                onclick={handleCancelRevertPublished}>
+                                            </lightning-button>
+                                            <lightning-button
+                                                label="Revert Merge"
+                                                variant="destructive"
+                                                class="slds-m-left_x-small"
+                                                onclick={handleConfirmRevertPublished}
+                                                disabled={isReverting}>
+                                            </lightning-button>
+                                        </footer>
+                                    </div>
+                                </section>
+                                <div class="slds-backdrop slds-backdrop_open"></div>
+                            </template>
 
                             <template if:true={showMethodRepreviewConfirm}>
                                 <section
                                     class="slds-modal slds-fade-in-open method-repreview-modal"
                                     role="dialog"
                                     aria-labelledby="method-repreview-heading"
+                                    aria-describedby="method-repreview-description"
                                     aria-modal="true">
                                     <div class="slds-modal__container">
                                         <header class="slds-modal__header">
@@ -80,9 +183,22 @@
                                             </h2>
                                         </header>
                                         <div class="slds-modal__content slds-p-around_medium">
-                                            <p class="slds-text-body_regular">
+                                            <p
+                                                id="method-repreview-description"
+                                                class="slds-text-body_regular">
                                                 {repreviewConfirmMessage}
                                             </p>
+                                            <template if:true={hasRepreviewResolutionSummary}>
+                                                <ul class="slds-list_dotted slds-m-top_small method-repreview-summary">
+                                                    <template
+                                                        for:each={repreviewResolutionSummaryLines}
+                                                        for:item="line">
+                                                        <li key={line.key} class="slds-text-body_small">
+                                                            {line.text}
+                                                        </li>
+                                                    </template>
+                                                </ul>
+                                            </template>
                                         </div>
                                         <footer class="slds-modal__footer">
                                             <lightning-button
@@ -108,19 +224,443 @@
                                 </lightning-spinner>
                             </template>
 
+                            <template if:true={showMethodMergedPreview}>
+                                <div class="workspace-merged-preview">
+                                    <div class="workspace-merged-preview__bar">
+                                        <span class="workspace-section-label">Merged method preview</span>
+                                        <lightning-button
+                                            label={mergedPreviewToggleLabel}
+                                            variant="neutral"
+                                            onclick={handleToggleMergedMethodPreview}>
+                                        </lightning-button>
+                                    </div>
+                                    <template if:true={mergedMethodPreviewExpanded}>
+                                        <pre
+                                            class="merge-preview-pane merge-preview-pane_compact"
+                                            tabindex="0"
+                                            aria-label="Merged method preview source code">
+                                            {mergedPreviewText}
+                                        </pre>
+                                    </template>
+                                </div>
+                            </template>
+
+                            <template if:true={showMethodConflictWorkspace}>
+                                <section
+                                    class="workspace-panel workspace-panel_conflicts"
+                                    aria-labelledby="workspace-conflicts-heading">
+                                    <h4 id="workspace-conflicts-heading" class="slds-assistive-text">
+                                        Conflict workspace
+                                    </h4>
+                                    <template if:true={showMethodUnresolvedWorkspace}>
+                                    <h4 id="workspace-unresolved-heading" class="workspace-section-label">
+                                        Unresolved conflicts
+                                    </h4>
+
+                                    <template if:true={hasDeclarationConflicts}>
+                                        <p class="workspace-subsection-label">Class declaration</p>
+                                        <ul class="method-inventory-list">
+                                            <template for:each={declarationConflictRows} for:item="decl">
+                                                <li key={decl._key} class={decl.rowClass}>
+                                                    <div class="method-inventory-header workspace-conflict-header">
+                                                        <span class="method-name">{decl.attributeLabel}</span>
+                                                        <span class={decl.badgeClass} role="status" title={decl.statusLabel}>
+                                                            {decl.statusLabel}
+                                                        </span>
+                                                    </div>
+                                                    <div class="declaration-value-grid declaration-value-grid_inline">
+                                                        <p class="slds-text-body_small">
+                                                            <span class="workspace-field-label">Source:</span> {decl.sourceValueLabel}
+                                                        </p>
+                                                        <p class="slds-text-body_small">
+                                                            <span class="workspace-field-label">Destination:</span> {decl.destinationValueLabel}
+                                                        </p>
+                                                    </div>
+                                                    <template if:true={decl.showResolveActions}>
+                                                        <div class="method-resolve-actions">
+                                                            <lightning-button
+                                                                label="Accept Source"
+                                                                data-conflict-key={decl.conflictKey}
+                                                                onclick={handleDeclarationAcceptSource}
+                                                                disabled={isMethodResolveBusy}>
+                                                            </lightning-button>
+                                                            <lightning-button
+                                                                label="Accept Destination"
+                                                                data-conflict-key={decl.conflictKey}
+                                                                onclick={handleDeclarationAcceptDestination}
+                                                                disabled={isMethodResolveBusy}>
+                                                            </lightning-button>
+                                                        </div>
+                                                    </template>
+                                                </li>
+                                            </template>
+                                        </ul>
+                                    </template>
+
+                                    <template if:true={hasNestedConflictInventory}>
+                                        <p class="workspace-subsection-label">Nested classes &amp; methods</p>
+                                        <ul class="method-inventory-list">
+                                            <template for:each={nestedConflictRowsForDisplay} for:item="nested">
+                                                <li key={nested._key} class={nested.rowClass}>
+                                                    <div class={nested.indentClass}>
+                                                        <div class="method-inventory-header workspace-conflict-header">
+                                                            <span class="method-name" title={nested.qualifiedName}>
+                                                                {nested.qualifiedName}
+                                                            </span>
+                                                            <span class={nested.badgeClass} role="status" title={nested.statusLabel}>
+                                                                {nested.statusLabel}
+                                                            </span>
+                                                        </div>
+                                                        <div class="declaration-value-grid declaration-value-grid_inline slds-m-top_x-small">
+                                                            <p class="slds-text-body_small">
+                                                                <span class="workspace-field-label">Base:</span> {nested.basePresentLabel}
+                                                            </p>
+                                                            <p class="slds-text-body_small">
+                                                                <span class="workspace-field-label">Source:</span> {nested.sourcePresentLabel}
+                                                            </p>
+                                                            <p class="slds-text-body_small">
+                                                                <span class="workspace-field-label">Destination:</span> {nested.destinationPresentLabel}
+                                                            </p>
+                                                        </div>
+                                                        <template if:true={nested.showResolveActions}>
+                                                            <div class="method-resolve-actions">
+                                                                <lightning-button
+                                                                    label="Accept Source"
+                                                                    data-qualified-name={nested.qualifiedName}
+                                                                    onclick={handleNestedAcceptSource}
+                                                                    disabled={isMethodResolveBusy}>
+                                                                </lightning-button>
+                                                                <lightning-button
+                                                                    label="Accept Destination"
+                                                                    data-qualified-name={nested.qualifiedName}
+                                                                    onclick={handleNestedAcceptDestination}
+                                                                    disabled={isMethodResolveBusy}>
+                                                                </lightning-button>
+                                                            </div>
+                                                        </template>
+                                                        <template if:true={nested.hasMethods}>
+                                                            <p class="slds-text-title_caps slds-m-bottom_x-small slds-m-top_x-small">
+                                                                Nested methods
+                                                            </p>
+                                                            <ul class="method-inventory-list nested-conflict-methods">
+                                                                <template for:each={nested.methodRows} for:item="method">
+                                                                        <li key={method._key} class={method.rowClass}>
+                                                                            <table cellspacing="0" class="workspace-method-compare">
+                                                                                <tbody>
+                                                                                    <tr class="workspace-method-compare__row">
+                                                                                        <td colspan="3" class="workspace-method-compare__head">
+                                                                                            <span class="method-name">{method.methodName}</span>
+                                                                                            <span class="method-signature">{method.signature}</span>
+                                                                                            <span class={method.badgeClass} role="status">{method.statusLabel}</span>
+                                                                                        </td>
+                                                                                    </tr>
+                                                                                    <template if:true={method.declaringClassBlocked}>
+                                                                                        <tr>
+                                                                                            <td colspan="3">
+                                                                                                <p class="slds-text-body_small slds-text-color_weak">
+                                                                                                    Resolve the nested class conflict before resolving its methods.
+                                                                                                </p>
+                                                                                            </td>
+                                                                                        </tr>
+                                                                                    </template>
+                                                                                    <tr class="workspace-method-compare__actions">
+                                                                                        <td colspan="3">
+                                                                                            <template if:true={method.showResolveActions}>
+                                                                                                <div class="method-resolve-actions">
+                                                                                                    <lightning-button
+                                                                                                        label="Accept Source"
+                                                                                                        data-scoped-method-key={method.scopedMethodKey}
+                                                                                                        data-method-key={method.signature}
+                                                                                                        onclick={handleMethodAcceptSource}
+                                                                                                        disabled={isMethodResolveBusy}>
+                                                                                                    </lightning-button>
+                                                                                                    <lightning-button
+                                                                                                        label="Accept Destination"
+                                                                                                        data-scoped-method-key={method.scopedMethodKey}
+                                                                                                        data-method-key={method.signature}
+                                                                                                        onclick={handleMethodAcceptDestination}
+                                                                                                        disabled={isMethodResolveBusy}>
+                                                                                                    </lightning-button>
+                                                                                                </div>
+                                                                                            </template>
+                                                                                        </td>
+                                                                                    </tr>
+                                                                                    <template if:true={method.showImplementations}>
+                                                                                        <tr>
+                                                                                            <th scope="col">Base</th>
+                                                                                            <th scope="col">Source</th>
+                                                                                            <th scope="col">Destination</th>
+                                                                                        </tr>
+                                                                                        <tr>
+                                                                                            <td><pre class="merge-preview-pane method-impl-pane">{method.baseImplementationText}</pre></td>
+                                                                                            <td class="workspace-diff_col-source"><pre class="merge-preview-pane method-impl-pane">{method.sourceImplementationText}</pre></td>
+                                                                                            <td class="workspace-diff_col-dest"><pre class="merge-preview-pane method-impl-pane">{method.destinationImplementationText}</pre></td>
+                                                                                        </tr>
+                                                                                    </template>
+                                                                                </tbody>
+                                                                            </table>
+                                                                        </li>
+                                                                </template>
+                                                            </ul>
+                                                        </template>
+                                                    </div>
+                                                </li>
+                                            </template>
+                                        </ul>
+                                    </template>
+
+                                    <template if:true={hasRootMethodConflictInventory}>
+                                        <p class="workspace-subsection-label">{rootMethodHeading}</p>
+                                        <ul class="method-inventory-list root-methods-list">
+                                            <template for:each={rootMethodConflictRows} for:item="method">
+                                                <li key={method._key} class={method.rowClass}>
+                                                    <table cellspacing="0" class="workspace-method-compare">
+                                                        <tbody>
+                                                            <tr class="workspace-method-compare__row">
+                                                                <td colspan="3" class="workspace-method-compare__head">
+                                                                    <span class="method-name">{method.methodName}</span>
+                                                                    <span class="method-signature">{method.signature}</span>
+                                                                    <span class={method.badgeClass} role="status">{method.statusLabel}</span>
+                                                                </td>
+                                                            </tr>
+                                                            <tr class="workspace-method-compare__actions">
+                                                                <td colspan="3">
+                                                                    <template if:true={method.showResolveActions}>
+                                                                        <div class="method-resolve-actions">
+                                                                            <lightning-button
+                                                                                label="Accept Source"
+                                                                                data-scoped-method-key={method.scopedMethodKey}
+                                                                                data-method-key={method.signature}
+                                                                                onclick={handleMethodAcceptSource}
+                                                                                disabled={isMethodResolveBusy}>
+                                                                            </lightning-button>
+                                                                            <lightning-button
+                                                                                label="Accept Destination"
+                                                                                data-scoped-method-key={method.scopedMethodKey}
+                                                                                data-method-key={method.signature}
+                                                                                onclick={handleMethodAcceptDestination}
+                                                                                disabled={isMethodResolveBusy}>
+                                                                            </lightning-button>
+                                                                        </div>
+                                                                    </template>
+                                                                </td>
+                                                            </tr>
+                                                            <template if:true={method.showImplementations}>
+                                                                <tr>
+                                                                    <th scope="col">Base</th>
+                                                                    <th scope="col">Source</th>
+                                                                    <th scope="col">Destination</th>
+                                                                </tr>
+                                                                <tr>
+                                                                    <td><pre class="merge-preview-pane method-impl-pane">{method.baseImplementationText}</pre></td>
+                                                                    <td class="workspace-diff_col-source"><pre class="merge-preview-pane method-impl-pane">{method.sourceImplementationText}</pre></td>
+                                                                    <td class="workspace-diff_col-dest"><pre class="merge-preview-pane method-impl-pane">{method.destinationImplementationText}</pre></td>
+                                                                </tr>
+                                                            </template>
+                                                        </tbody>
+                                                    </table>
+                                                </li>
+                                            </template>
+                                        </ul>
+                                    </template>
+
+                                    <template if:true={hasUnassignedMethodConflictInventory}>
+                                        <p class="workspace-subsection-label">Methods with unknown declaring class</p>
+                                        <ul class="method-inventory-list">
+                                            <template for:each={unassignedMethodConflictRows} for:item="method">
+                                                <li key={method._key} class={method.rowClass}>
+                                                    <div class="method-inventory-header workspace-conflict-header">
+                                                        <span class="method-name">{method.methodName}</span>
+                                                        <span class={method.badgeClass} role="status">{method.statusLabel}</span>
+                                                    </div>
+                                                    <p class="method-signature">{method.signature}</p>
+                                                    <template if:true={method.showResolveActions}>
+                                                        <div class="method-resolve-actions">
+                                                            <lightning-button
+                                                                label="Accept Source"
+                                                                data-scoped-method-key={method.scopedMethodKey}
+                                                                data-method-key={method.signature}
+                                                                onclick={handleMethodAcceptSource}
+                                                                disabled={isMethodResolveBusy}>
+                                                            </lightning-button>
+                                                            <lightning-button
+                                                                label="Accept Destination"
+                                                                data-scoped-method-key={method.scopedMethodKey}
+                                                                data-method-key={method.signature}
+                                                                onclick={handleMethodAcceptDestination}
+                                                                disabled={isMethodResolveBusy}>
+                                                            </lightning-button>
+                                                        </div>
+                                                    </template>
+                                                </li>
+                                            </template>
+                                        </ul>
+                                    </template>
+                                    </template>
+
+                                    <template if:true={hasResolvedWorkspaceSummary}>
+                                        <h4 class="workspace-section-label workspace-resolved-heading">
+                                            Resolved
+                                        </h4>
+                                        <ul class="method-inventory-list workspace-resolved-list">
+                                            <template for:each={declarationResolvedRows} for:item="decl">
+                                                <li key={decl._key} class="workspace-resolved-row">
+                                                    <div class="method-inventory-header">
+                                                        <span class="method-name">{decl.attributeLabel}</span>
+                                                        <span class={decl.badgeClass} role="status">{decl.statusLabel}</span>
+                                                    </div>
+                                                    <template if:true={decl.showResolutionChoice}>
+                                                        <p class="slds-text-body_small method-resolution-choice">
+                                                            Resolution: {decl.resolutionLabel}
+                                                        </p>
+                                                    </template>
+                                                    <template if:true={decl.showEffectiveSelection}>
+                                                        <p class="slds-text-body_small">
+                                                            Effective selection: {decl.selectedValueLabel}
+                                                        </p>
+                                                    </template>
+                                                </li>
+                                            </template>
+                                            <template for:each={nestedResolvedRows} for:item="nested">
+                                                <li key={nested._key} class="workspace-resolved-row">
+                                                    <p class="slds-text-body_small method-name">{nested.qualifiedName}</p>
+                                                    <p class="slds-text-body_small method-resolution-choice">
+                                                        {nested.statusLabel}
+                                                        <template if:true={nested.showResolutionChoice}>
+                                                            — Resolution: {nested.resolutionLabel}
+                                                        </template>
+                                                    </p>
+                                                </li>
+                                            </template>
+                                            <template for:each={rootMethodResolvedRows} for:item="method">
+                                                <li key={method._key} class="workspace-resolved-row">
+                                                    <p class="slds-text-body_small">
+                                                        <span class="method-name">{method.methodName}</span>
+                                                        <span class="method-signature"> {method.signature}</span>
+                                                    </p>
+                                                    <p class="slds-text-body_small method-resolution-choice">
+                                                        <span class={method.badgeClass} role="status">{method.statusLabel}</span>
+                                                        — Resolution: {method.resolutionLabel}
+                                                    </p>
+                                                </li>
+                                            </template>
+                                            <template for:each={unassignedMethodResolvedRows} for:item="method">
+                                                <li key={method._key} class="workspace-resolved-row">
+                                                    <p class="slds-text-body_small">
+                                                        <span class="method-name">{method.methodName}</span>
+                                                        <span class="method-signature"> {method.signature}</span>
+                                                    </p>
+                                                    <p class="slds-text-body_small method-resolution-choice">
+                                                        Resolution: {method.resolutionLabel}
+                                                    </p>
+                                                </li>
+                                            </template>
+                                        </ul>
+                                    </template>
+                                </section>
+                            </template>
+
                             <template if:true={showDeclarationSection}>
-                                <div class="slds-m-top_medium method-inventory-section">
-                                    <p class="slds-text-title_caps slds-m-bottom_x-small">
+                                <section
+                                    class="slds-m-top_small method-inventory-section workspace-section-anchor"
+                                    aria-labelledby="declaration-section-heading">
+                                    <h4
+                                        id="declaration-section-heading"
+                                        class="slds-text-title_caps slds-m-bottom_x-small apex-merge-section-heading">
                                         Class Declaration
+                                    </h4>
+                                </section>
+                            </template>
+
+                            <template if:true={showNestedClassSection}>
+                                <section
+                                    class="method-inventory-section workspace-section-anchor"
+                                    aria-labelledby="nested-class-section-heading">
+                                    <h4
+                                        id="nested-class-section-heading"
+                                        class="slds-text-title_caps slds-m-bottom_x-small apex-merge-section-heading">
+                                        Nested classes
+                                    </h4>
+                                    <template if:true={hasNestedWarnings}>
+                                        <div class="nested-inventory-warnings slds-m-bottom_small">
+                                            <p class="slds-text-title_caps slds-m-bottom_x-small">
+                                                Nested class inventory warnings
+                                            </p>
+                                            <ul class="slds-has-dividers_bottom-space method-inventory-list">
+                                                <template for:each={nestedWarningRows} for:item="warning">
+                                                    <li
+                                                        key={warning._key}
+                                                        class={warning.rowClass}>
+                                                        <p class="slds-text-body_small slds-text-color_error">
+                                                            {warning.warningMessage}
+                                                        </p>
+                                                        <template if:true={warning.qualifiedName}>
+                                                            <p class="slds-text-body_small method-signature">
+                                                                {warning.qualifiedName}
+                                                            </p>
+                                                        </template>
+                                                    </li>
+                                                </template>
+                                            </ul>
+                                        </div>
+                                    </template>
+                                </section>
+                            </template>
+
+                            <template if:true={showMethodInventory}>
+                                <section
+                                    class="method-inventory-section workspace-section-anchor"
+                                    aria-labelledby="method-inventory-heading">
+                                    <h4
+                                        id="method-inventory-heading"
+                                        class="slds-text-title_caps slds-m-bottom_x-small apex-merge-section-heading">
+                                        Method inventory
+                                    </h4>
+                                    <p
+                                        class="slds-assistive-text"
+                                        role="status"
+                                        id="method-preview-summary">
+                                        {methodPreviewSummary}
                                     </p>
+                                    <template if:true={methodPreviewEmpty}>
+                                        <p class="slds-text-body_small slds-text-color_weak">
+                                            No methods were returned for this class preview.
+                                        </p>
+                                    </template>
+                                    <template if:true={isMethodResolveBusy}>
+                                        <lightning-spinner
+                                            size="small"
+                                            alternative-text="Resolving method">
+                                        </lightning-spinner>
+                                    </template>
+                                </section>
+                            </template>
+
+                            <template if:true={hasStructuralQuietInventory}>
+                                <div class="workspace-structural-toggle">
+                                    <lightning-button
+                                        label={structuralInventoryToggleLabel}
+                                        variant="neutral"
+                                        onclick={handleToggleStructuralInventory}>
+                                    </lightning-button>
+                                </div>
+                            </template>
+
+                            <template if:true={structuralInventoryExpanded}>
+                            <template if:true={showDeclarationSection}>
+                                <template if:true={hasDeclarationQuietRows}>
+                                <section class="slds-m-top_medium method-inventory-section workspace-structural-section" aria-labelledby="declaration-section-heading-quiet">
                                     <ul class="slds-has-dividers_bottom-space method-inventory-list">
-                                        <template for:each={declarationRows} for:item="decl">
+                                        <template for:each={declarationQuietRows} for:item="decl">
                                             <li key={decl._key} class={decl.rowClass}>
                                                 <div class="method-inventory-header">
                                                     <span class="slds-text-heading_small method-name">
                                                         {decl.attributeLabel}
                                                     </span>
-                                                    <span class={decl.badgeClass}>
+                                                    <span
+                                                        class={decl.badgeClass}
+                                                        role="status"
+                                                        title={decl.statusLabel}>
                                                         {decl.statusLabel}
                                                     </span>
                                                 </div>
@@ -175,34 +715,168 @@
                                             </li>
                                         </template>
                                     </ul>
-                                </div>
+                                </section>
+                                </template>
                             </template>
 
-                            <template if:true={showMethodInventory}>
-                                <div class="slds-m-top_medium method-inventory-section">
-                                    <p class="slds-text-title_caps slds-m-bottom_x-small">
-                                        Method inventory
-                                    </p>
-                                    <p class="slds-text-body_small slds-m-bottom_small">
-                                        {methodPreviewSummary}
-                                    </p>
+                            <template if:true={showNestedClassSection}>
+                                <section class="slds-m-top_medium method-inventory-section nested-class-section workspace-structural-section" aria-labelledby="nested-class-section-heading">
 
-                                    <template if:true={methodPreviewEmpty}>
+                                    <template if:false={hasNestedInventory}>
                                         <p class="slds-text-body_small slds-text-color_weak">
-                                            No methods were returned for this class preview.
+                                            No nested classes were returned for this class preview.
                                         </p>
                                     </template>
 
-                                    <template if:true={isMethodResolveBusy}>
-                                        <lightning-spinner
-                                            size="small"
-                                            alternative-text="Resolving method">
-                                        </lightning-spinner>
-                                    </template>
-
-                                    <template if:true={hasMethodInventory}>
+                                    <template if:true={hasNestedInventory}>
                                         <ul class="slds-has-dividers_bottom-space method-inventory-list">
-                                            <template for:each={methodInventoryRows} for:item="method">
+                                            <template for:each={nestedQuietRows} for:item="nested">
+                                                <li
+                                                    key={nested._key}
+                                                    class={nested.rowClass}>
+                                                    <div
+                                                        class={nested.indentClass}>
+                                                        <div class="method-inventory-header">
+                                                            <span
+                                                                class="slds-text-heading_small method-name"
+                                                                title={nested.qualifiedName}>
+                                                                {nested.qualifiedName}
+                                                            </span>
+                                                            <span
+                                                                class={nested.badgeClass}
+                                                                role="status"
+                                                                title={nested.statusLabel}>
+                                                                {nested.statusLabel}
+                                                            </span>
+                                                        </div>
+                                                        <div class="declaration-value-grid slds-m-top_x-small">
+                                                            <p class="slds-text-body_small">
+                                                                <span class="slds-text-title_caps">Base:</span>
+                                                                {nested.basePresentLabel}
+                                                            </p>
+                                                            <p class="slds-text-body_small">
+                                                                <span class="slds-text-title_caps">Source:</span>
+                                                                {nested.sourcePresentLabel}
+                                                            </p>
+                                                            <p class="slds-text-body_small">
+                                                                <span class="slds-text-title_caps">Destination:</span>
+                                                                {nested.destinationPresentLabel}
+                                                            </p>
+                                                        </div>
+                                                        <template if:true={nested.showResolutionChoice}>
+                                                            <p class="slds-text-body_small method-resolution-choice">
+                                                                Resolution: {nested.resolutionLabel}
+                                                            </p>
+                                                        </template>
+                                                        <template if:true={nested.showResolveActions}>
+                                                            <div class="method-resolve-actions slds-m-top_x-small">
+                                                                <lightning-button
+                                                                    label="Accept Source"
+                                                                    data-qualified-name={nested.qualifiedName}
+                                                                    onclick={handleNestedAcceptSource}
+                                                                    disabled={isMethodResolveBusy}>
+                                                                </lightning-button>
+                                                                <lightning-button
+                                                                    label="Accept Destination"
+                                                                    class="slds-m-left_x-small"
+                                                                    data-qualified-name={nested.qualifiedName}
+                                                                    onclick={handleNestedAcceptDestination}
+                                                                    disabled={isMethodResolveBusy}>
+                                                                </lightning-button>
+                                                            </div>
+                                                        </template>
+                                                        <template if:true={nested.hasMethods}>
+                                                            <div class="nested-methods-block slds-m-top_small">
+                                                                <p class="slds-text-title_caps slds-m-bottom_x-small">
+                                                                    Nested methods
+                                                                </p>
+                                                                <ul class="method-inventory-list">
+                                                                    <template for:each={nested.methodRows} for:item="method">
+                                                                        <li key={method._key} class={method.rowClass}>
+                                                                            <div class="method-inventory-header">
+                                                                                <span
+                                                                                    class="slds-text-heading_small method-name"
+                                                                                    title={method.signature}>
+                                                                                    {method.methodName}
+                                                                                </span>
+                                                                                <span
+                                                                                    class={method.badgeClass}
+                                                                                    role="status"
+                                                                                    title={method.statusLabel}>
+                                                                                    {method.statusLabel}
+                                                                                </span>
+                                                                            </div>
+                                                                            <p class="slds-text-body_small slds-text-color_weak method-signature">
+                                                                                {method.signature}
+                                                                            </p>
+                                                                            <template if:true={method.declaringClassBlocked}>
+                                                                                <p class="slds-text-body_small slds-text-color_weak">
+                                                                                    Resolve the nested class conflict before resolving its methods.
+                                                                                </p>
+                                                                            </template>
+                                                                            <template if:true={method.showResolutionChoice}>
+                                                                                <p class="slds-text-body_small method-resolution-choice">
+                                                                                    Resolution: {method.resolutionLabel}
+                                                                                </p>
+                                                                            </template>
+                                                                            <template if:true={method.showResolveActions}>
+                                                                                <div class="method-resolve-actions slds-m-top_x-small">
+                                                                                    <lightning-button
+                                                                                        label="Accept Source"
+                                                                                        data-scoped-method-key={method.scopedMethodKey}
+                                                                                        data-method-key={method.signature}
+                                                                                        onclick={handleMethodAcceptSource}
+                                                                                        disabled={isMethodResolveBusy}>
+                                                                                    </lightning-button>
+                                                                                    <lightning-button
+                                                                                        label="Accept Destination"
+                                                                                        class="slds-m-left_x-small"
+                                                                                        data-scoped-method-key={method.scopedMethodKey}
+                                                                                        data-method-key={method.signature}
+                                                                                        onclick={handleMethodAcceptDestination}
+                                                                                        disabled={isMethodResolveBusy}>
+                                                                                    </lightning-button>
+                                                                                </div>
+                                                                            </template>
+                                                                            <template if:true={method.showImplementations}>
+                                                                                <div class="method-impl-grid slds-m-top_small">
+                                                                                    <div class="method-impl-block">
+                                                                                        <p class="slds-text-title_caps">Base</p>
+                                                                                        <pre class="merge-preview-pane method-impl-pane">{method.baseImplementationText}</pre>
+                                                                                    </div>
+                                                                                    <div class="method-impl-block">
+                                                                                        <p class="slds-text-title_caps">Source</p>
+                                                                                        <pre class="merge-preview-pane method-impl-pane">{method.sourceImplementationText}</pre>
+                                                                                    </div>
+                                                                                    <div class="method-impl-block">
+                                                                                        <p class="slds-text-title_caps">Destination</p>
+                                                                                        <pre class="merge-preview-pane method-impl-pane">{method.destinationImplementationText}</pre>
+                                                                                    </div>
+                                                                                </div>
+                                                                            </template>
+                                                                        </li>
+                                                                    </template>
+                                                                </ul>
+                                                            </div>
+                                                        </template>
+                                                    </div>
+                                                </li>
+                                            </template>
+                                        </ul>
+                                    </template>
+                                </section>
+                            </template>
+
+                            <template if:true={showMethodInventory}>
+                                <section
+                                    class="slds-m-top_medium method-inventory-section workspace-structural-section"
+                                    aria-labelledby="method-inventory-heading">
+                                    <template if:true={hasRootMethodQuietRows}>
+                                        <h5 class="slds-text-title_caps slds-m-bottom_x-small root-methods-heading">
+                                            {rootMethodHeading}
+                                        </h5>
+                                        <ul class="slds-has-dividers_bottom-space method-inventory-list root-methods-list">
+                                            <template for:each={rootMethodQuietRows} for:item="method">
                                                 <li
                                                     key={method._key}
                                                     class={method.rowClass}>
@@ -212,12 +886,15 @@
                                                             title={method.signature}>
                                                             {method.methodName}
                                                         </span>
-                                                        <span class={method.badgeClass}>
+                                                        <span
+                                                            class={method.badgeClass}
+                                                            role="status"
+                                                            title={method.statusLabel}>
                                                             {method.statusLabel}
                                                         </span>
                                                     </div>
                                                     <p
-                                                        class="slds-text-body_small slds-text-color_weak method-signature">
+                                                        class="slds-text-body_small method-signature">
                                                         {method.signature}
                                                     </p>
 
@@ -237,6 +914,7 @@
                                                         <div class="method-resolve-actions slds-m-top_x-small">
                                                             <lightning-button
                                                                 label="Accept Source"
+                                                                data-scoped-method-key={method.scopedMethodKey}
                                                                 data-method-key={method.signature}
                                                                 onclick={handleMethodAcceptSource}
                                                                 disabled={isMethodResolveBusy}>
@@ -244,6 +922,7 @@
                                                             <lightning-button
                                                                 label="Accept Destination"
                                                                 class="slds-m-left_x-small"
+                                                                data-scoped-method-key={method.scopedMethodKey}
                                                                 data-method-key={method.signature}
                                                                 onclick={handleMethodAcceptDestination}
                                                                 disabled={isMethodResolveBusy}>
@@ -272,15 +951,60 @@
                                         </ul>
                                     </template>
 
-                                    <template if:true={showMethodMergedPreview}>
-                                        <div class="slds-m-top_medium">
-                                            <p class="slds-text-title_caps">
-                                                Merged method preview
+                                    <template if:true={hasUnassignedMethodQuietRows}>
+                                        <div class="slds-m-top_small method-inventory-warning-block">
+                                            <p class="slds-text-title_caps slds-m-bottom_x-small">
+                                                Methods with unknown declaring class
                                             </p>
-                                            <pre class="merge-preview-pane">{mergedPreviewText}</pre>
+                                            <ul class="slds-has-dividers_bottom-space method-inventory-list">
+                                                <template for:each={unassignedMethodQuietRows} for:item="method">
+                                                    <li key={method._key} class={method.rowClass}>
+                                                        <p class="slds-text-body_small slds-text-color_weak">
+                                                            Declaring class: {method.declaringClassQualifiedName}
+                                                        </p>
+                                                        <div class="method-inventory-header">
+                                                            <span
+                                                                class="slds-text-heading_small method-name"
+                                                                title={method.signature}>
+                                                                {method.methodName}
+                                                            </span>
+                                                            <span
+                                                                class={method.badgeClass}
+                                                                role="status"
+                                                                title={method.statusLabel}>
+                                                                {method.statusLabel}
+                                                            </span>
+                                                        </div>
+                                                        <p class="slds-text-body_small method-signature">
+                                                            {method.signature}
+                                                        </p>
+                                                        <template if:true={method.showResolveActions}>
+                                                            <div class="method-resolve-actions slds-m-top_x-small">
+                                                                <lightning-button
+                                                                    label="Accept Source"
+                                                                    data-scoped-method-key={method.scopedMethodKey}
+                                                                    data-method-key={method.signature}
+                                                                    onclick={handleMethodAcceptSource}
+                                                                    disabled={isMethodResolveBusy}>
+                                                                </lightning-button>
+                                                                <lightning-button
+                                                                    label="Accept Destination"
+                                                                    class="slds-m-left_x-small"
+                                                                    data-scoped-method-key={method.scopedMethodKey}
+                                                                    data-method-key={method.signature}
+                                                                    onclick={handleMethodAcceptDestination}
+                                                                    disabled={isMethodResolveBusy}>
+                                                                </lightning-button>
+                                                            </div>
+                                                        </template>
+                                                    </li>
+                                                </template>
+                                            </ul>
                                         </div>
                                     </template>
-                                </div>
+
+                                </section>
+                            </template>
                             </template>
 
                             <template if:true={hasPreview}>
@@ -311,9 +1035,14 @@
                                 </template>
 
                                 <template if:true={showFullMergedPreview}>
-                                    <div class="slds-m-top_medium">
-                                        <p class="slds-text-title_caps">Merged preview</p>
-                                        <pre class="merge-preview-pane">{mergedPreviewText}</pre>
+                                    <div class="slds-m-top_medium merged-preview-block">
+                                        <h5 class="slds-text-title_caps apex-merge-section-heading">Merged preview</h5>
+                                        <pre
+                                            class="merge-preview-pane"
+                                            tabindex="0"
+                                            aria-label="Merged full-class preview source code">
+                                            {mergedPreviewText}
+                                        </pre>
                                     </div>
                                 </template>
                             </template>
@@ -321,18 +1050,41 @@
                     </div>
                 </div>
 
-                <div class="slds-m-top_medium slds-text-align_right">
-                    <template if:true={showPublishStatus}>
-                        <p class="slds-text-body_small slds-m-bottom_x-small publish-status-line">
-                            {publishStatusLabel}
+                <footer class="apex-merge-footer">
+                    <div class="apex-merge-footer-status">
+                        <template if:true={showRevertedStatus}>
+                            <p class="apex-merge-reverted-banner" role="status">
+                                <span class="apex-merge-reverted-badge">{revertedStatusLabel}</span>
+                                <span class="apex-merge-reverted-text">{revertedStatusMessage}</span>
+                            </p>
+                        </template>
+                        <template if:true={showPublishStatus}>
+                            <p class="publish-status-line" role="status">
+                                {publishStatusLabel}
+                            </p>
+                        </template>
+                        <p class="apex-merge-footer-hint" id="continue-hint">
+                            {footerContinueHint}
                         </p>
-                    </template>
-                    <lightning-button
-                        label="Continue to Deployment Review"
-                        variant="success"
-                        onclick={handleContinueToReview}
-                        disabled={isContinueDisabled}>
-                    </lightning-button>
+                    </div>
+                    <div class="apex-merge-footer-actions">
+                        <template if:true={showRevertMergeAction}>
+                            <lightning-button
+                                label="Revert Merge"
+                                variant="destructive-text"
+                                class="apex-merge-revert-btn"
+                                onclick={handleRevertMergeRequest}
+                                disabled={isReverting}>
+                            </lightning-button>
+                        </template>
+                        <lightning-button
+                            label="Continue to Deployment Review"
+                            variant="success"
+                            onclick={handleContinueToReview}
+                            disabled={isContinueDisabled}
+                            aria-describedby="continue-hint">
+                        </lightning-button>
+                    </div>
                     <template if:true={isPublishing}>
                         <lightning-spinner
                             size="small"
@@ -345,7 +1097,13 @@
                             alternative-text="Sealing manifest">
                         </lightning-spinner>
                     </template>
-                </div>
+                    <template if:true={isReverting}>
+                        <lightning-spinner
+                            size="small"
+                            alternative-text="Reverting published merge">
+                        </lightning-spinner>
+                    </template>
+                </footer>
             </template>
         </div>
     </div>

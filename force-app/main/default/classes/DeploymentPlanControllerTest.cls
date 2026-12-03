@@ -50,6 +50,37 @@ private class DeploymentPlanControllerTest {
         return plan;
     }
 
+    private static void setPlanCreatedDate(
+        Deployment_Plan__c plan,
+        Datetime createdAt
+    ) {
+        Test.setCreatedDate(plan.Id, createdAt);
+    }
+
+    private static Map<String, String> deploymentStatusByPath(Id planId) {
+        Map<String, String> statusByPath = new Map<String, String>();
+        for (Deployment_Item__c item : [
+            SELECT File_Path__c, Deployment_Status__c
+            FROM Deployment_Item__c
+            WHERE Deployment_Plan__c = :planId
+        ]) {
+            statusByPath.put(item.File_Path__c, item.Deployment_Status__c);
+        }
+        return statusByPath;
+    }
+
+    private static Map<String, String> deploymentStatusByFileName(Id planId) {
+        Map<String, String> statusByName = new Map<String, String>();
+        for (Deployment_Item__c item : [
+            SELECT File_Name__c, Deployment_Status__c
+            FROM Deployment_Item__c
+            WHERE Deployment_Plan__c = :planId
+        ]) {
+            statusByName.put(item.File_Name__c, item.Deployment_Status__c);
+        }
+        return statusByName;
+    }
+
     private static Comparison_Result__c createComparisonResult(
         Id comparisonId,
         String fileName,
@@ -110,6 +141,7 @@ private class DeploymentPlanControllerTest {
         System.assertEquals(null, state.latestReviewJson);
         System.assertEquals(null, state.latestSourceValidationJson);
         System.assertEquals(null, state.latestDeploymentValidationJson);
+        System.assertEquals(null, state.latestLwcMergeManifestJson);
     }
 
     @IsTest
@@ -143,6 +175,14 @@ private class DeploymentPlanControllerTest {
             sourceOrg.Id,
             destOrg.Id,
             'DP-Newer'
+        );
+        setPlanCreatedDate(
+            older,
+            Datetime.newInstance(2024, 6, 1, 12, 0, 0)
+        );
+        setPlanCreatedDate(
+            newer,
+            Datetime.newInstance(2024, 6, 2, 12, 0, 0)
         );
 
         Test.startTest();
@@ -394,6 +434,14 @@ private class DeploymentPlanControllerTest {
             sourceOrg.Id,
             destOrg.Id,
             'DP-2'
+        );
+        setPlanCreatedDate(
+            plan1,
+            Datetime.newInstance(2024, 5, 1, 8, 0, 0)
+        );
+        setPlanCreatedDate(
+            plan2,
+            Datetime.newInstance(2024, 5, 2, 8, 0, 0)
         );
 
         Test.startTest();
@@ -1011,8 +1059,18 @@ private class DeploymentPlanControllerTest {
             statusByPath.get(jsResult.File_Path__c)
         );
         System.assertEquals(
-            'Pending',
+            null,
             statusByPath.get(htmlResult.File_Path__c),
+            'Pending items are omitted from lifecycle read model'
+        );
+        Map<String, String> persisted = deploymentStatusByPath(plan.Id);
+        System.assertEquals(
+            'Validated',
+            persisted.get(jsResult.File_Path__c)
+        );
+        System.assertEquals(
+            'Pending',
+            persisted.get(htmlResult.File_Path__c),
             'LWC files must remain independently matched'
         );
     }
@@ -1067,6 +1125,7 @@ private class DeploymentPlanControllerTest {
             }
         });
 
+        Test.startTest();
         List<Deployment_Item__c> items =
             DeploymentPlanController.updateLatestDeploymentItemStatuses(
                 comparison.Id,
@@ -1074,13 +1133,24 @@ private class DeploymentPlanControllerTest {
                 membersJson,
                 'Validated'
             );
+        Test.stopTest();
 
-        Map<String, String> statusByName = new Map<String, String>();
+        Map<String, String> statusByPath = new Map<String, String>();
         for (Deployment_Item__c item : items) {
-            statusByName.put(item.File_Name__c, item.Deployment_Status__c);
+            statusByPath.put(item.File_Path__c, item.Deployment_Status__c);
         }
-        System.assertEquals('Validated', statusByName.get('Foo.cls'));
-        System.assertEquals('Pending', statusByName.get('Foo.cls-meta.xml'));
+        System.assertEquals(
+            'Validated',
+            statusByPath.get(classResult.File_Path__c)
+        );
+        System.assertEquals(
+            null,
+            statusByPath.get(metaResult.File_Path__c),
+            'Pending meta file omitted from lifecycle read model'
+        );
+        Map<String, String> persisted = deploymentStatusByFileName(plan.Id);
+        System.assertEquals('Validated', persisted.get('Foo.cls'));
+        System.assertEquals('Pending', persisted.get('Foo.cls-meta.xml'));
     }
 
     @IsTest
@@ -1134,6 +1204,7 @@ private class DeploymentPlanControllerTest {
             }
         });
 
+        Test.startTest();
         List<Deployment_Item__c> items =
             DeploymentPlanController.updateLatestDeploymentItemStatuses(
                 comparison.Id,
@@ -1141,18 +1212,30 @@ private class DeploymentPlanControllerTest {
                 membersJson,
                 'Pending'
             );
+        Test.stopTest();
 
         Map<String, String> statusByPath = new Map<String, String>();
         for (Deployment_Item__c item : items) {
             statusByPath.put(item.File_Path__c, item.Deployment_Status__c);
         }
         System.assertEquals(
-            'Pending',
-            statusByPath.get(validatedResult.File_Path__c)
+            null,
+            statusByPath.get(validatedResult.File_Path__c),
+            'Pending reset is not returned by lifecycle read model'
         );
         System.assertEquals(
             'Deployed',
             statusByPath.get(deployedResult.File_Path__c)
+        );
+        Map<String, String> persisted = deploymentStatusByPath(plan.Id);
+        System.assertEquals(
+            'Pending',
+            persisted.get(validatedResult.File_Path__c),
+            'Validated item must reset to Pending in database'
+        );
+        System.assertEquals(
+            'Deployed',
+            persisted.get(deployedResult.File_Path__c)
         );
     }
 

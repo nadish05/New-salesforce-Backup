@@ -1,0 +1,16 @@
+.container {
+    padding: 16px;
+    background-color: #e8f5e9;
+    border-radius: 8px;
+}
+
+.message {
+    font-size: 18px;
+    font-weight: bold;
+}
+
+.actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 16px;
+}

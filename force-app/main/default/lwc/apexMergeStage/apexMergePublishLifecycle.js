@@ -9,7 +9,12 @@ export const PUBLISH_STATE = {
 };
 
 export const SESSION_STATUS = {
-    SEALED: 'SEALED'
+    SEALED: 'SEALED',
+    REVERTED: 'REVERTED'
+};
+
+export const REVERT_STATE = {
+    REVERTED: 'REVERTED'
 };
 
 export function collectMethodPublishMetadataNames(classRows) {
@@ -78,6 +83,64 @@ export function resolveMergeModeFromResponse(parsed, fallbackMode) {
         return fromResponse;
     }
     return fallbackMode;
+}
+
+export function isRevertResponseConfirmed(parsed) {
+    if (!parsed || parsed.success === false) {
+        return false;
+    }
+
+    return parsed.revertState === REVERT_STATE.REVERTED;
+}
+
+export function isSessionReverted(statusPayload) {
+    if (!statusPayload || statusPayload.success === false) {
+        return false;
+    }
+
+    if (statusPayload.status === SESSION_STATUS.REVERTED) {
+        return true;
+    }
+
+    const revert = statusPayload.revert;
+    return revert?.revertState === REVERT_STATE.REVERTED;
+}
+
+export function isRevertOutcomeAmbiguous(error, parsed) {
+    if (isRevertResponseConfirmed(parsed)) {
+        return false;
+    }
+
+    const message = String(
+        error?.body?.message ||
+            error?.message ||
+            parsed?.error ||
+            parsed?.code ||
+            ''
+    ).toLowerCase();
+
+    if (
+        message.includes('timeout') ||
+        message.includes('uncommitted work') ||
+        message.includes('network')
+    ) {
+        return true;
+    }
+
+    if (!parsed) {
+        return true;
+    }
+
+    const parsedError = String(parsed?.error || '').toLowerCase();
+    if (parsedError.includes('timeout')) {
+        return true;
+    }
+
+    if (parsed.success === false && !parsed.code && !parsed.error) {
+        return true;
+    }
+
+    return false;
 }
 
 export function isPublishOutcomeAmbiguous(error, parsed) {

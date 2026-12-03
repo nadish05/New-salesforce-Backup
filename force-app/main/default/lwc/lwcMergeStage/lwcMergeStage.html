@@ -1,0 +1,585 @@
+<template>
+    <div
+        class="lwc-merge-stage section-card slds-m-bottom_medium"
+        aria-labelledby="lwc-merge-heading">
+        <div class="section-card-header lwc-merge-header">
+            <h2 id="lwc-merge-heading" class="section-card-title lwc-merge-title">
+                LWC Bundle Merge
+            </h2>
+            <p class="lwc-merge-subtitle slds-text-body_small">
+                File-level merge preview and approvals for modified Lightning Web Component bundles
+            </p>
+        </div>
+
+        <div class="section-card-body slds-p-around_medium">
+            <div
+                class="slds-assistive-text lwc-merge-live-region"
+                aria-live="polite"
+                aria-atomic="true">
+                {liveRegionMessage}
+            </div>
+
+            <p class="slds-text-body_small lwc-merge-branch-line" role="status">
+                {branchContextLine}
+            </p>
+            <p class="slds-text-body_small lwc-merge-session-line" role="status">
+                {sessionMetaLine}
+            </p>
+
+            <template if:true={inspectionMode}>
+                <div
+                    class="slds-notify slds-notify_alert slds-alert_info slds-m-bottom_small"
+                    role="status">
+                    Inspection mode: reviewing the completed LWC merge and Git publication.
+                    Use “Revert Git publication” to undo the source-branch commit (not Salesforce rollback).
+                </div>
+            </template>
+
+            <template if:true={isInspectionSessionBlocked}>
+                <div
+                    class="slds-notify slds-notify_alert slds-alert_error slds-m-bottom_small"
+                    role="alert">
+                    Backend session is expired or unavailable. Inspection and Git revert are blocked until the
+                    session can be loaded authoritatively — a replacement session will not be created automatically.
+                </div>
+            </template>
+
+            <template if:true={isCreatingSession}>
+                <lightning-spinner alternative-text="Creating merge session"></lightning-spinner>
+            </template>
+
+            <template if:true={sessionError}>
+                <p class="slds-text-color_error lwc-merge-error" role="alert">
+                    {sessionError}
+                </p>
+            </template>
+
+            <template if:false={hasEligibleBundles}>
+                <p class="slds-text-body_regular lwc-merge-empty-state" role="status">
+                    No eligible LWC bundles were provided for merge.
+                </p>
+            </template>
+
+            <template if:true={hasEligibleBundles}>
+                <div class="lwc-merge-toolbar slds-m-vertical_small" role="toolbar" aria-label="LWC merge actions">
+                    <lightning-button
+                        label="Generate bundle preview"
+                        variant="brand"
+                        onclick={handleGeneratePreview}
+                        disabled={isPreviewDisabled}>
+                    </lightning-button>
+                    <lightning-button
+                        label="Refresh session state"
+                        variant="neutral"
+                        class="slds-m-left_x-small"
+                        onclick={handleRefreshSession}
+                        disabled={isPreviewDisabled}>
+                    </lightning-button>
+                    <lightning-button
+                        label="Recreate session"
+                        variant="neutral"
+                        class="slds-m-left_x-small"
+                        onclick={handleRecreateSession}
+                        disabled={isRecreateSessionDisabled}>
+                    </lightning-button>
+                </div>
+
+                <template if:true={sessionExpired}>
+                    <div class="slds-notify slds-notify_alert slds-alert_warning" role="alert">
+                        Session expired or was not found. Use “Recreate session” before continuing.
+                    </div>
+                </template>
+
+                <template if:true={hasPreview}>
+                    <section class="lwc-merge-summary slds-m-bottom_medium" aria-label="Merge summary">
+                        <p class="slds-text-body_regular">
+                            {summaryCounts.files} files · {summaryCounts.unresolved} unresolved ·
+                            {summaryCounts.approvals} pending approvals
+                        </p>
+                        <p class="slds-text-body_small">{readinessLabel}</p>
+                        <template if:true={hasReadinessBlockers}>
+                            <ul class="lwc-merge-blocker-list">
+                                <template for:each={readinessBlockers} for:item="blocker">
+                                    <li key={blocker} class="slds-text-body_small">
+                                        {blocker}
+                                    </li>
+                                </template>
+                            </ul>
+                        </template>
+                    </section>
+
+                    <div class="lwc-merge-layout" aria-busy={isWorkspaceBusy}>
+                        <div class="lwc-merge-bundle-col">
+                            <h3 class="slds-text-heading_small slds-m-bottom_small">
+                                Bundles
+                            </h3>
+                            <ul class="lwc-merge-bundle-list">
+                                <template for:each={bundleRows} for:item="bundle">
+                                    <li key={bundle.key} class="lwc-merge-bundle-item">
+                                        <div class="lwc-merge-bundle-header">
+                                            <button
+                                                type="button"
+                                                class="slds-button slds-button_reset lwc-merge-bundle-toggle"
+                                                data-bundle-key={bundle.key}
+                                                aria-expanded={bundle.expanded}
+                                                onclick={handleBundleToggle}>
+                                                <lightning-icon
+                                                    icon-name={bundle.expandIcon}
+                                                    size="x-small"
+                                                    class="slds-m-right_x-small">
+                                                </lightning-icon>
+                                                <span class="lwc-merge-bundle-name" title={bundle.metadataName}>
+                                                    {bundle.metadataName}
+                                                </span>
+                                                <span class="lwc-merge-bundle-stats slds-m-left_x-small">
+                                                    ({bundle.fileCount} files, {bundle.unresolvedConflictCount} conflicts)
+                                                </span>
+                                            </button>
+                                        </div>
+
+                                        <template if:true={bundle.expanded}>
+                                            <template if:true={bundle.summaryRequiresBundleRemoval}>
+                                                <section
+                                                    class="lwc-merge-approval-card slds-m-top_x-small"
+                                                    role="group"
+                                                    aria-label="Bundle removal approval">
+                                                    <p class="slds-text-color_error slds-text-body_small">
+                                                        This bundle merge may remove the entire bundle from Git source.
+                                                    </p>
+                                                    <template if:false={bundle.bundleRemovalApproved}>
+                                                        <lightning-button
+                                                            label="Approve bundle removal"
+                                                            variant="destructive-text"
+                                                            data-bundle-identity={bundle.bundleIdentity}
+                                                            onclick={handleBundleRemovalApprove}
+                                                            disabled={isMutationDisabled}>
+                                                        </lightning-button>
+                                                    </template>
+                                                    <template if:true={bundle.bundleRemovalApproved}>
+                                                        <p class="slds-text-body_small">Bundle removal approved on server.</p>
+                                                    </template>
+                                                </section>
+                                            </template>
+
+                                            <ul class="lwc-merge-file-list">
+                                                <template for:each={bundle.fileRows} for:item="file">
+                                                    <li key={file.key} class="lwc-merge-file-item">
+                                                        <button
+                                                            type="button"
+                                                            class="slds-button slds-button_reset lwc-merge-file-row"
+                                                            data-file-key={file.key}
+                                                            aria-current={file.ariaCurrent}
+                                                            onclick={handleFileSelect}>
+                                                            <span class="lwc-merge-file-path" title={file.relativePath}>
+                                                                {file.bundleRelativePath}
+                                                            </span>
+                                                            <span class={file.statusBadgeClass}>
+                                                                {file.statusLabel}
+                                                            </span>
+                                                        </button>
+                                                    </li>
+                                                </template>
+                                            </ul>
+                                        </template>
+                                    </li>
+                                </template>
+                            </ul>
+                        </div>
+
+                        <div class="lwc-merge-detail-col">
+                            <template if:true={selectedFile}>
+                                <header class="lwc-merge-detail-header">
+                                    <h3 class="slds-text-heading_small">
+                                        {selectedFile.bundleRelativePath}
+                                    </h3>
+                                    <p class="slds-text-body_small">{selectedFile.selectionLabel}</p>
+                                    <p class="slds-text-body_small">
+                                        {selectedFile.changeClassification}
+                                        · {selectedFile.proposedDestinationImpact}
+                                    </p>
+                                </header>
+
+                                <template if:true={selectedFile.conflictMessage}>
+                                    <p class="slds-text-body_small slds-m-vertical_x-small">
+                                        {selectedFile.conflictKind}: {selectedFile.conflictMessage}
+                                    </p>
+                                </template>
+
+                                <template if:true={selectedFile.contentRefSummary}>
+                                    <p class="lwc-merge-content-refs slds-text-body_small">
+                                        {selectedFile.contentRefSummary}
+                                    </p>
+                                </template>
+
+                                <template if:true={selectedFile.previewText}>
+                                    <pre class="lwc-merge-preview-text" aria-label="Conflict preview text">
+{selectedFile.previewText}</pre>
+                                </template>
+
+                                <template if:true={selectedFile.allowsResolve}>
+                                    <div
+                                        class="slds-button-group slds-m-vertical_small"
+                                        role="group"
+                                        aria-label="File conflict resolution">
+                                        <lightning-button
+                                            label="Accept source"
+                                            data-file-key={selectedFile.key}
+                                            onclick={handleAcceptSource}
+                                            disabled={isMutationDisabled}>
+                                        </lightning-button>
+                                        <lightning-button
+                                            label="Accept destination"
+                                            data-file-key={selectedFile.key}
+                                            onclick={handleAcceptDestination}
+                                            disabled={isMutationDisabled}>
+                                        </lightning-button>
+                                    </div>
+                                </template>
+
+                                <template if:false={selectedFile.allowsResolve}>
+                                    <p class="slds-text-body_small slds-m-vertical_x-small">
+                                        {selectedFile.resolveDisabledReason}
+                                    </p>
+                                </template>
+
+                                <template if:true={showDeclarationMergePanel}>
+                                    <section
+                                        class="lwc-declaration-panel slds-m-vertical_medium"
+                                        aria-label="JavaScript declaration merge">
+                                        <header class="lwc-declaration-header">
+                                            <h4 class="slds-text-heading_small">
+                                                Declaration merge
+                                            </h4>
+                                            <template if:true={methodMergeSummary}>
+                                                <p class="slds-text-body_small">
+                                                    {methodMergeSummary.unresolvedDeclarationCount} unresolved ·
+                                                    {methodMergeSummary.deletionPendingCount} deletion pending ·
+                                                    {methodMergeSummary.autoResolvedCount} auto-resolved
+                                                </p>
+                                                <p class="slds-text-body_small" role="status">
+                                                    Server fullyResolved: {fullyResolvedLine}
+                                                </p>
+                                            </template>
+                                        </header>
+
+                                        <template if:true={methodMergeSummary}>
+                                            <template if:true={hasParseFailures}>
+                                                <ul class="lwc-decl-blocker-list">
+                                                    <template
+                                                        for:each={parseFailureRows}
+                                                        for:item="failure">
+                                                        <li key={failure.message} class="slds-text-color_error slds-text-body_small">
+                                                            Parse failure ({failure.side}): {failure.message}
+                                                        </li>
+                                                    </template>
+                                                </ul>
+                                            </template>
+                                            <template if:true={hasOrderingConflicts}>
+                                                <ul class="lwc-decl-blocker-list">
+                                                    <template
+                                                        for:each={orderingConflictRows}
+                                                        for:item="ordering">
+                                                        <li
+                                                            key={ordering.leftDeclarationId}
+                                                            class="slds-text-color_error slds-text-body_small">
+                                                            Ordering conflict:
+                                                            {ordering.leftDeclarationId}
+                                                            vs
+                                                            {ordering.rightDeclarationId}
+                                                        </li>
+                                                    </template>
+                                                </ul>
+                                            </template>
+                                            <template if:true={structuralVerificationLine}>
+                                                <p class="slds-text-body_small" role="status">
+                                                    {structuralVerificationLine}
+                                                </p>
+                                            </template>
+                                        </template>
+
+                                        <div class="lwc-declaration-layout">
+                                            <nav class="lwc-declaration-nav" aria-label="Declarations">
+                                                <ul class="lwc-declaration-list">
+                                                    <template for:each={declarationRows} for:item="decl">
+                                                        <li key={decl.key}>
+                                                            <button
+                                                                type="button"
+                                                                class="slds-button slds-button_reset lwc-declaration-row"
+                                                                data-declaration-id={decl.declarationId}
+                                                                aria-current={decl.ariaCurrent}
+                                                                onclick={handleDeclarationSelect}>
+                                                                <span class="lwc-declaration-name" title={decl.declarationId}>
+                                                                    {decl.name}
+                                                                </span>
+                                                                <span class={decl.statusBadgeClass}>
+                                                                    {decl.statusLabel}
+                                                                </span>
+                                                            </button>
+                                                        </li>
+                                                    </template>
+                                                </ul>
+                                            </nav>
+
+                                            <div class="lwc-declaration-detail">
+                                                <template if:true={selectedDeclaration}>
+                                                    <p class="slds-text-body_small">
+                                                        {selectedDeclaration.declarationId}
+                                                        · {selectedDeclaration.kind}
+                                                    </p>
+                                                    <template if:true={selectedDeclaration.showGapNotice}>
+                                                        <p class="slds-text-body_small">
+                                                            {selectedDeclaration.gapLabel}
+                                                        </p>
+                                                    </template>
+
+                                                    <dl class="lwc-declaration-text-grid">
+                                                        <dt>Base</dt>
+                                                        <dd><pre class="lwc-declaration-text">{selectedDeclaration.baseTextLabel}</pre></dd>
+                                                        <dt>Source</dt>
+                                                        <dd><pre class="lwc-declaration-text">{selectedDeclaration.sourceTextLabel}</pre></dd>
+                                                        <dt>Destination</dt>
+                                                        <dd><pre class="lwc-declaration-text">{selectedDeclaration.destinationTextLabel}</pre></dd>
+                                                        <dt>Selected</dt>
+                                                        <dd><pre class="lwc-declaration-text">{selectedDeclaration.selectedTextLabel}</pre></dd>
+                                                    </dl>
+
+                                                    <template if:true={selectedDeclaration.allowsResolve}>
+                                                        <div
+                                                            class="slds-button-group slds-m-vertical_small"
+                                                            role="group"
+                                                            aria-label="Declaration resolution">
+                                                            <lightning-button
+                                                                label="Accept source"
+                                                                data-declaration-id={selectedDeclaration.declarationId}
+                                                                onclick={handleDeclarationAcceptSource}
+                                                                disabled={isMutationDisabled}>
+                                                            </lightning-button>
+                                                            <lightning-button
+                                                                label="Accept destination"
+                                                                data-declaration-id={selectedDeclaration.declarationId}
+                                                                onclick={handleDeclarationAcceptDestination}
+                                                                disabled={isMutationDisabled}>
+                                                            </lightning-button>
+                                                        </div>
+                                                    </template>
+
+                                                    <template if:true={selectedDeclaration.showDeletionWarning}>
+                                                        <section class="lwc-merge-approval-card" role="group" aria-label="Declaration deletion approval">
+                                                            <p class="slds-text-color_error slds-text-body_small">
+                                                                Meaningful declaration removal requires explicit DECLARATION_DELETION approval.
+                                                            </p>
+                                                            <lightning-button
+                                                                label="Approve declaration deletion"
+                                                                variant="destructive-text"
+                                                                data-declaration-id={selectedDeclaration.declarationId}
+                                                                onclick={handleDeclarationDeletionApprove}
+                                                                disabled={isMutationDisabled}>
+                                                            </lightning-button>
+                                                        </section>
+                                                    </template>
+                                                </template>
+                                            </div>
+                                        </div>
+
+                                        <template if:true={showComposedJavascriptPreview}>
+                                            <section class="lwc-composed-preview slds-m-top_small" aria-label="Composed JavaScript preview">
+                                                <h5 class="slds-text-title_bold">Server-composed JavaScript (read-only)</h5>
+                                                <pre class="lwc-merge-preview-text">{methodMergeSummary.composedContent}</pre>
+                                            </section>
+                                        </template>
+                                    </section>
+                                </template>
+
+                                <template if:true={selectedFile.scopePending}>
+                                    <section class="lwc-merge-approval-card" role="group" aria-label="Scope approval">
+                                        <p class="slds-text-body_small">
+                                            This file affects bundle scope beyond deployment selection and requires explicit approval.
+                                        </p>
+                                        <lightning-button
+                                            label="Approve scope change"
+                                            data-bundle-identity={selectedFile.bundleIdentity}
+                                            data-relative-path={selectedFile.relativePath}
+                                            onclick={handleScopeApprove}
+                                            disabled={isMutationDisabled}>
+                                        </lightning-button>
+                                    </section>
+                                </template>
+
+                                <template if:true={selectedFile.deletionPending}>
+                                    <section class="lwc-merge-approval-card" role="group" aria-label="File deletion approval">
+                                        <p class="slds-text-color_error slds-text-body_small">
+                                            Git file deletion requires explicit confirmation (not Salesforce destructive deployment).
+                                        </p>
+                                        <lightning-button
+                                            label="Approve file deletion"
+                                            variant="destructive-text"
+                                            data-bundle-identity={selectedFile.bundleIdentity}
+                                            data-relative-path={selectedFile.relativePath}
+                                            onclick={handleFileDeletionApprove}
+                                            disabled={isMutationDisabled}>
+                                        </lightning-button>
+                                    </section>
+                                </template>
+                            </template>
+
+                            <template if:false={selectedFile}>
+                                <p class="slds-text-body_regular">Select a bundle file to review merge details.</p>
+                            </template>
+                        </div>
+                    </div>
+                </template>
+
+                <section
+                    class="lwc-merge-finalize slds-m-top_large"
+                    aria-label="Seal, publish, and manifest persistence">
+                    <h3 class="slds-text-heading_small">Finalize merge (Git publication)</h3>
+                    <p class="slds-text-body_small" role="status">{readinessLabel}</p>
+
+                    <template if:true={isSessionSealed}>
+                        <p class="slds-text-body_small lwc-merge-sealed-line" role="status">
+                            {sealedManifestLine}
+                        </p>
+                    </template>
+
+                    <div class="lwc-merge-finalize-actions slds-m-vertical_small">
+                        <lightning-button
+                            label="Seal merge manifest"
+                            variant="brand"
+                            onclick={handleSealSession}
+                            disabled={isSealDisabled}>
+                        </lightning-button>
+                        <lightning-button
+                            label="Publish to source branch"
+                            variant="brand"
+                            class="slds-m-left_x-small"
+                            onclick={handleOpenPublishConfirm}
+                            disabled={isPublishDisabled}>
+                        </lightning-button>
+                        <lightning-button
+                            label="Revert Git publication"
+                            variant="destructive-text"
+                            class="slds-m-left_x-small"
+                            onclick={handleOpenRevertConfirm}
+                            disabled={isRevertDisabled}>
+                        </lightning-button>
+                        <template if:true={showPublishPersistenceRetry}>
+                            <lightning-button
+                                label="Retry Salesforce persistence"
+                                variant="neutral"
+                                class="slds-m-left_x-small"
+                                onclick={handleRetryPersistence}
+                                disabled={isRetryPersistDisabled}>
+                            </lightning-button>
+                        </template>
+                    </div>
+
+                    <template if:true={isSealing}>
+                        <lightning-spinner
+                            alternative-text="Sealing merge manifest"
+                            size="small">
+                        </lightning-spinner>
+                    </template>
+                    <template if:true={isPublishing}>
+                        <lightning-spinner
+                            alternative-text="Publishing to Git"
+                            size="small">
+                        </lightning-spinner>
+                    </template>
+                    <template if:true={isReverting}>
+                        <lightning-spinner
+                            alternative-text="Reverting Git publication"
+                            size="small">
+                        </lightning-spinner>
+                    </template>
+                    <template if:true={isPersisting}>
+                        <lightning-spinner
+                            alternative-text="Saving manifest to deployment plan"
+                            size="small">
+                        </lightning-spinner>
+                    </template>
+
+                    <p class="slds-text-body_small" role="status">{publicationStatusLabel}</p>
+                    <p class="slds-text-body_small" role="status">{verificationStatusLine}</p>
+                    <p class="slds-text-body_small" role="status">{persistenceStatusLine}</p>
+
+                    <template if:true={showPublishBlocked}>
+                        <div class="slds-notify slds-notify_alert slds-alert_error" role="alert">
+                            {publishBlockedMessage}
+                        </div>
+                    </template>
+
+                    <template if:true={showPublicationUncertainWarning}>
+                        <div class="slds-notify slds-notify_alert slds-alert_warning" role="alert">
+                            {publicationUncertainMessage}
+                        </div>
+                    </template>
+
+                    <template if:true={completionBlockerLine}>
+                        <p class="slds-text-color_weak slds-text-body_small" role="status">
+                            {completionBlockerLine}
+                        </p>
+                    </template>
+
+                    <template if:true={showMergeCompleted}>
+                        <div
+                            class="slds-notify slds-notify_alert slds-alert_success"
+                            role="status">
+                            Merge publication completed; authoritative manifest persisted on
+                            deployment plan.
+                        </div>
+                    </template>
+
+                    <template if:true={publishConfirmVisible}>
+                        <section
+                            class="lwc-merge-confirm-panel slds-box slds-m-top_small"
+                            role="dialog"
+                            aria-label="Confirm Git publication">
+                            <h4 class="slds-text-title_bold">Confirm Git publication</h4>
+                            <template for:each={publicationConfirmLines} for:item="line">
+                                <p key={line} class="slds-text-body_small">{line}</p>
+                            </template>
+                            <div class="slds-m-top_small">
+                                <lightning-button
+                                    label="Confirm publish"
+                                    variant="brand"
+                                    onclick={handleConfirmPublish}>
+                                </lightning-button>
+                                <lightning-button
+                                    label="Cancel"
+                                    variant="neutral"
+                                    class="slds-m-left_x-small"
+                                    onclick={handleCancelPublishConfirm}>
+                                </lightning-button>
+                            </div>
+                        </section>
+                    </template>
+
+                    <template if:true={revertConfirmVisible}>
+                        <section
+                            class="lwc-merge-confirm-panel slds-box slds-m-top_small"
+                            role="dialog"
+                            aria-label="Confirm Git publication revert">
+                            <h4 class="slds-text-title_bold">Confirm Git publication revert</h4>
+                            <template for:each={revertConfirmLines} for:item="line">
+                                <p key={line} class="slds-text-body_small">{line}</p>
+                            </template>
+                            <div class="slds-m-top_small">
+                                <lightning-button
+                                    label="Confirm revert"
+                                    variant="destructive"
+                                    onclick={handleConfirmRevert}>
+                                </lightning-button>
+                                <lightning-button
+                                    label="Cancel"
+                                    variant="neutral"
+                                    class="slds-m-left_x-small"
+                                    onclick={handleCancelRevertConfirm}>
+                                </lightning-button>
+                            </div>
+                        </section>
+                    </template>
+                </section>
+            </template>
+        </div>
+    </div>
+</template>

@@ -402,6 +402,257 @@ private class ApexMergeControllerTest {
     }
 
     @IsTest
+    static void revertPublishedMerge_success_postsRevertPublishSubresource() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+
+        String backendResponse =
+            '{"success":true,"mergeSessionId":"sess_revert","revertState":"REVERTED",' +
+            '"revertCommitSha":"rev123","revertedAt":"2026-11-23T10:00:00.000Z",' +
+            '"revertedClasses":[{"metadataName":"WeatherService","filePath":"classes/WeatherService.cls"}]}';
+
+        MergeCaptureMock mock = new MergeCaptureMock(200, backendResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.revertPublishedMerge(
+            comparisonId,
+            plan.Id,
+            'sess_revert',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assert(
+            mock.endpoint.endsWith('/sess_revert/revert-publish'),
+            'Revert endpoint: ' + mock.endpoint
+        );
+        System.assertEquals('POST', mock.method);
+
+        Map<String, Object> req =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assertEquals(String.valueOf(comparisonId), req.get('comparisonId'));
+        System.assertEquals(String.valueOf(plan.Id), req.get('deploymentPlanId'));
+
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertEquals(true, parsed.get('success'));
+        System.assertEquals('REVERTED', parsed.get('revertState'));
+        System.assertEquals('rev123', parsed.get('revertCommitSha'));
+    }
+
+    @IsTest
+    static void revertPublishedMerge_notEligible_returnsBackendErrorBody() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+
+        String errorBody =
+            '{"success":false,"code":"REVERT_NOT_ELIGIBLE","error":"Merge session has not been successfully published."}';
+        MergeCaptureMock mock = new MergeCaptureMock(400, errorBody);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.revertPublishedMerge(
+            comparisonId,
+            plan.Id,
+            'sess_no_publish',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('REVERT_NOT_ELIGIBLE'), result);
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertNotEquals(true, parsed.get('success'));
+    }
+
+    @IsTest
+    static void revertPublishedMerge_blankSessionId_returnsFailureJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+
+        Test.startTest();
+        String result = ApexMergeController.revertPublishedMerge(
+            comparisonId,
+            plan.Id,
+            '',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('mergeSessionId is required'), result);
+    }
+
+    @IsTest
+    static void revertPublishedMerge_wrongComparison_throws() {
+        Id comparisonId = seedComparisonAndPlan();
+        Id otherComparisonId = seedComparisonOnly();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+
+        Boolean thrown = false;
+        try {
+            ApexMergeController.revertPublishedMerge(
+                otherComparisonId,
+                plan.Id,
+                'sess_bad',
+                '{}'
+            );
+        } catch (AuraHandledException e) {
+            thrown = true;
+        }
+        System.assert(thrown, 'Expected plan/comparison mismatch to throw');
+    }
+
+    @IsTest
+    static void revertPublishedMerge_backendHttpError_emptyBody_returnsFallbackJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+
+        MergeCaptureMock mock = new MergeCaptureMock(502, '');
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.revertPublishedMerge(
+            comparisonId,
+            plan.Id,
+            'sess_revert_502',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assert(
+            mock.endpoint.endsWith('/sess_revert_502/revert-publish'),
+            mock.endpoint
+        );
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertEquals(false, parsed.get('success'));
+        System.assertEquals(502, parsed.get('statusCode'));
+    }
+
+    @IsTest
+    static void getMergeSessionStatus_success_getsSessionEndpoint() {
+        String backendResponse =
+            '{"success":true,"status":"RESOLVED","publish":{"publishState":"PUBLISHED"}}';
+
+        MergeCaptureMock mock = new MergeCaptureMock(200, backendResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.getMergeSessionStatus('sess_status_1');
+        Test.stopTest();
+
+        System.assertEquals('GET', mock.method);
+        System.assert(
+            mock.endpoint.contains('/api/merge/apex/sessions/'),
+            mock.endpoint
+        );
+        System.assert(
+            mock.endpoint.endsWith('sess_status_1'),
+            'Encoded session id path: ' + mock.endpoint
+        );
+        System.assert(String.isBlank(mock.body), 'GET must not send a body');
+        System.assert(result.contains('RESOLVED'), result);
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertEquals(true, parsed.get('success'));
+    }
+
+    @IsTest
+    static void getMergeSessionStatus_revertedSession_returnsBackendBody() {
+        String backendResponse =
+            '{"success":true,"status":"REVERTED","revert":{"revertState":"REVERTED"}}';
+
+        MergeCaptureMock mock = new MergeCaptureMock(200, backendResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.getMergeSessionStatus(' ms_reverted ');
+        Test.stopTest();
+
+        System.assert(result.contains('REVERTED'), result);
+        System.assert(
+            mock.endpoint.endsWith('ms_reverted'),
+            'Trimmed session id: ' + mock.endpoint
+        );
+    }
+
+    @IsTest
+    static void getMergeSessionStatus_blankSessionId_returnsFailureJson() {
+        Test.startTest();
+        String result = ApexMergeController.getMergeSessionStatus('');
+        Test.stopTest();
+
+        System.assert(result.contains('mergeSessionId is required'), result);
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertEquals(false, parsed.get('success'));
+    }
+
+    @IsTest
+    static void getMergeSessionStatus_backendHttpError_preservesErrorBody() {
+        String errorBody =
+            '{"success":false,"code":"SESSION_NOT_FOUND","error":"Unknown session."}';
+        MergeCaptureMock mock = new MergeCaptureMock(404, errorBody);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.getMergeSessionStatus('sess_missing');
+        Test.stopTest();
+
+        System.assert(result.contains('SESSION_NOT_FOUND'), result);
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertNotEquals(true, parsed.get('success'));
+    }
+
+    @IsTest
+    static void sealMergeManifest_blankSessionId_returnsFailureJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+
+        Test.startTest();
+        String result = ApexMergeController.sealMergeManifest(
+            comparisonId,
+            plan.Id,
+            ''
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('mergeSessionId is required'), result);
+    }
+
+    @IsTest
     static void sealMergeManifest_postsSealSubresource() {
         Id comparisonId = seedComparisonAndPlan();
         Deployment_Plan__c plan = [

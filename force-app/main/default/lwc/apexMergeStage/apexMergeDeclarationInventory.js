@@ -1,8 +1,16 @@
 import {
     classHasUnresolvedMethodConflicts,
+    classHasUnresolvedNestedClassConflicts,
     isMethodMergePreview,
     methodPreviewHasResolvedMethods
 } from './apexMergeMethodInventory';
+
+/**
+ * Backend v325: METHOD merge is continuation-ready only when compositionReady === true.
+ */
+export function isMethodMergeCompositionReady(previewData) {
+    return isMethodMergePreview(previewData) && previewData.compositionReady === true;
+}
 
 export const DECLARATION_STATUS = {
     AUTO_RESOLVED: 'AUTO_RESOLVED',
@@ -111,10 +119,23 @@ export function classHasUnresolvedMethodOrDeclarationConflicts(previewData) {
         return false;
     }
 
-    return (
+    if (
         classHasUnresolvedMethodConflicts(previewData) ||
-        classHasUnresolvedDeclarationConflicts(previewData)
-    );
+        classHasUnresolvedDeclarationConflicts(previewData) ||
+        classHasUnresolvedNestedClassConflicts(previewData)
+    ) {
+        return true;
+    }
+
+    if (previewData.nestedClassComposeReady === false) {
+        return true;
+    }
+
+    if (!isMethodMergeCompositionReady(previewData)) {
+        return true;
+    }
+
+    return false;
 }
 
 export function methodMergePreviewFullyResolved(previewData) {
@@ -122,10 +143,33 @@ export function methodMergePreviewFullyResolved(previewData) {
         return false;
     }
 
-    return (
-        !classHasUnresolvedMethodConflicts(previewData) &&
-        !classHasUnresolvedDeclarationConflicts(previewData)
-    );
+    return !classHasUnresolvedMethodOrDeclarationConflicts(previewData);
+}
+
+export function formatMethodMergeReadinessSuffix(previewData) {
+    if (!isMethodMergePreview(previewData)) {
+        return '';
+    }
+
+    if (methodMergePreviewFullyResolved(previewData)) {
+        return ' — ready to continue';
+    }
+
+    if (classHasUnresolvedNestedClassConflicts(previewData)) {
+        const count = previewData.nestedClassConflictCount;
+        return ` — ${count} nested class conflict${
+            count === 1 ? '' : 's'
+        } remain`;
+    }
+
+    if (
+        previewData.nestedClassComposeReady === false &&
+        previewData.compositionReady !== true
+    ) {
+        return ' — nested class composition not ready';
+    }
+
+    return ' — composition not ready';
 }
 
 export function methodPreviewHasResolvedDeclarations(previewData) {
@@ -142,13 +186,6 @@ export function methodPreviewHasResolvedDeclarations(previewData) {
 
     return entries.some(
         (entry) => entry.status === DECLARATION_STATUS.RESOLVED
-    );
-}
-
-export function previewRequiresRepreviewConfirmation(previewData) {
-    return (
-        methodPreviewHasResolvedMethods(previewData) ||
-        methodPreviewHasResolvedDeclarations(previewData)
     );
 }
 

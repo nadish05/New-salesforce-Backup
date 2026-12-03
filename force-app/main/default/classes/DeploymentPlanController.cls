@@ -7,6 +7,20 @@ public with sharing class DeploymentPlanController {
     private static final String ITEM_STATUS_VALIDATED = 'Validated';
     private static final String ITEM_STATUS_DEPLOYED = 'Deployed';
 
+    private static final Integer LWC_MANIFEST_PERSISTENCE_SCHEMA_VERSION = 1;
+    private static final Integer LWC_BACKEND_MANIFEST_SCHEMA_VERSION = 1;
+    private static final Set<String> LWC_SENSITIVE_JSON_KEYS = new Set<String>{
+        'refreshToken',
+        'accessToken',
+        'refresh_token',
+        'access_token',
+        'githubToken',
+        'github_token',
+        'contentBase64',
+        'proposedBytes',
+        'sealedArtifacts'
+    };
+
     @AuraEnabled
     public static Id createDeploymentPlan(
         Id comparisonId
@@ -381,7 +395,8 @@ public with sharing class DeploymentPlanController {
                 Latest_Deployment_Validation_JSON__c,
                 Latest_Deployment_Validation_Status__c,
                 Latest_Deploy_Val_Completed_At__c,
-                Apex_Merge_Manifest_JSON__c
+                Apex_Merge_Manifest_JSON__c,
+                LWC_Merge_Manifest_JSON__c
             FROM Deployment_Plan__c
             WHERE Metadata_Comparison__c = :comparisonId
             ORDER BY CreatedDate DESC
@@ -421,6 +436,10 @@ public with sharing class DeploymentPlanController {
             plan.Latest_Deployment_Validation_JSON__c
         );
         state.latestApexMergeManifestJson = plan.Apex_Merge_Manifest_JSON__c;
+        state.latestLwcMergeManifestJson = resolveLwcMergeManifestJson(
+            plan.Id,
+            plan.LWC_Merge_Manifest_JSON__c
+        );
         return state;
     }
 
@@ -516,10 +535,691 @@ public with sharing class DeploymentPlanController {
         }
     }
 
+    /**
+     * Persists authoritative LWC merge manifest + publication evidence from backend reads.
+     * Callouts complete before any DML. Does not perform Git mutations.
+     */
+    @AuraEnabled
+    public static Map<String, Object> saveLwcMergeManifest(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'Unable to save LWC merge manifest.',
+            'gitMutationPerformed' => false
+        };
+
+        if (comparisonId == null) {
+            response.put('message', 'comparisonId is required.');
+            return response;
+        }
+        if (deploymentPlanId == null) {
+            response.put('message', 'deploymentPlanId is required.');
+            return response;
+        }
+        if (String.isBlank(lwcMergeSessionId)) {
+            response.put('message', 'lwcMergeSessionId is required.');
+            return response;
+        }
+
+        try {
+            validateDeploymentPlanForComparison(comparisonId, deploymentPlanId);
+        } catch (AuraHandledException e) {
+            response.put('message', e.getMessage());
+            return response;
+        }
+
+        String manifestReadJson;
+        String sessionReadJson;
+        try {
+            manifestReadJson = LwcMergeController.getLwcMergeManifest(
+                comparisonId,
+                deploymentPlanId,
+                lwcMergeSessionId.trim()
+            );
+            sessionReadJson = LwcMergeController.getLwcMergeSession(
+                comparisonId,
+                deploymentPlanId,
+                lwcMergeSessionId.trim()
+            );
+        } catch (AuraHandledException e) {
+            response.put('message', e.getMessage());
+            return response;
+        } catch (Exception e) {
+            response.put(
+                'message',
+                'Unable to retrieve authoritative LWC merge state.'
+            );
+            return response;
+        }
+
+        ManifestPersistBuildResult built = buildLwcManifestEnvelopeFromBackend(
+            comparisonId,
+            deploymentPlanId,
+            lwcMergeSessionId.trim(),
+            manifestReadJson,
+            sessionReadJson
+        );
+        if (!built.success) {
+            response.put('message', built.errorMessage);
+            response.put('code', built.errorCode);
+            return response;
+        }
+
+        Map<String, Object> persistResult = persistValidatedLwcManifestEnvelope(
+            deploymentPlanId,
+            built.envelopeJson
+        );
+        persistResult.put('gitMutationPerformed', false);
+        return persistResult;
+    }
+
+    /**
+     * Test-only direct persist of a validated envelope (no backend callout).
+     */
+    @TestVisible
+    private static Map<String, Object> persistValidatedLwcManifestEnvelopeForTest(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String envelopeJson
+    ) {
+        if (comparisonId == null || deploymentPlanId == null) {
+            Map<String, Object> response = new Map<String, Object>{
+                'success' => false,
+                'message' => 'comparisonId and deploymentPlanId are required.'
+            };
+            return response;
+        }
+        try {
+            validateDeploymentPlanForComparison(comparisonId, deploymentPlanId);
+        } catch (AuraHandledException e) {
+            Map<String, Object> response = new Map<String, Object>{
+                'success' => false,
+                'message' => e.getMessage()
+            };
+            return response;
+        }
+        Map<String, Object> envelopeCheck = validateLwcManifestEnvelope(
+            comparisonId,
+            deploymentPlanId,
+            envelopeJson
+        );
+        if (!(Boolean) envelopeCheck.get('success')) {
+            return envelopeCheck;
+        }
+        Map<String, Object> result = persistValidatedLwcManifestEnvelope(
+            deploymentPlanId,
+            (String) envelopeCheck.get('sanitizedJson')
+        );
+        result.put('gitMutationPerformed', false);
+        return result;
+    }
+
+    private class ManifestPersistBuildResult {
+        Boolean success = false;
+        String errorMessage;
+        String errorCode;
+        String envelopeJson;
+    }
+
+    @TestVisible
+    private static ManifestPersistBuildResult buildLwcManifestEnvelopeFromBackend(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId,
+        String manifestReadJson,
+        String sessionReadJson
+    ) {
+        ManifestPersistBuildResult result = new ManifestPersistBuildResult();
+
+        Map<String, Object> manifestPayload = parseBackendJsonPayload(
+            manifestReadJson
+        );
+        if (manifestPayload == null) {
+            result.errorMessage =
+                'Manifest read response was not valid JSON.';
+            result.errorCode = 'INVALID_BACKEND_RESPONSE';
+            return result;
+        }
+        if (isBackendFailure(manifestPayload)) {
+            result.errorMessage = backendFailureMessage(manifestPayload);
+            result.errorCode = stringValue(manifestPayload.get('code'));
+            return result;
+        }
+
+        Map<String, Object> sessionPayload = parseBackendJsonPayload(
+            sessionReadJson
+        );
+        if (sessionPayload == null) {
+            result.errorMessage =
+                'Session read response was not valid JSON.';
+            result.errorCode = 'INVALID_BACKEND_RESPONSE';
+            return result;
+        }
+        if (isBackendFailure(sessionPayload)) {
+            result.errorMessage = backendFailureMessage(sessionPayload);
+            result.errorCode = stringValue(sessionPayload.get('code'));
+            return result;
+        }
+
+        String responseSessionId = stringValue(
+            manifestPayload.get('lwcMergeSessionId')
+        );
+        if (String.isBlank(responseSessionId)) {
+            responseSessionId = stringValue(
+                sessionPayload.get('lwcMergeSessionId')
+            );
+        }
+        if (responseSessionId != lwcMergeSessionId) {
+            result.errorMessage = 'Backend session id did not match request.';
+            result.errorCode = 'CORRELATION_MISMATCH';
+            return result;
+        }
+
+        Object rawManifest = manifestPayload.get('manifest');
+        if (!(rawManifest instanceof Map<String, Object>)) {
+            result.errorMessage =
+                'Backend did not return a sealed manifest payload.';
+            result.errorCode = 'INVALID_MANIFEST';
+            return result;
+        }
+
+        Map<String, Object> sealedManifest = stripSensitiveJsonFields(
+            (Map<String, Object>) rawManifest
+        );
+        ManifestStructureValidation manifestValidation =
+            validateSealedLwcManifestStructure(
+                sealedManifest,
+                comparisonId,
+                deploymentPlanId,
+                lwcMergeSessionId
+            );
+        if (!manifestValidation.success) {
+            result.errorMessage = manifestValidation.message;
+            result.errorCode = manifestValidation.code;
+            return result;
+        }
+
+        Object rawPublication = sessionPayload.get('publication');
+        Map<String, Object> publicationEvidence = stripSensitiveJsonFields(
+            rawPublication instanceof Map<String, Object>
+                ? (Map<String, Object>) rawPublication
+                : new Map<String, Object>()
+        );
+
+        Map<String, Object> envelope = new Map<String, Object>{
+            'schemaVersion' => LWC_MANIFEST_PERSISTENCE_SCHEMA_VERSION,
+            'persistedAt' => Datetime.now().formatGmt(
+                'yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\''
+            ),
+            'lwcMergeSessionId' => lwcMergeSessionId,
+            'comparisonId' => String.valueOf(comparisonId),
+            'deploymentPlanId' => String.valueOf(deploymentPlanId),
+            'lwcManifestId' => manifestValidation.lwcManifestId,
+            'sealedManifest' => sealedManifest,
+            'publicationEvidence' => publicationEvidence,
+            'authoritativeBackendRead' => true
+        };
+
+        String envelopeJson = JSON.serialize(envelope);
+        Map<String, Object> envelopeValidation = validateLwcManifestEnvelope(
+            comparisonId,
+            deploymentPlanId,
+            envelopeJson
+        );
+        if (!(Boolean) envelopeValidation.get('success')) {
+            result.errorMessage = (String) envelopeValidation.get('message');
+            result.errorCode = (String) envelopeValidation.get('code');
+            return result;
+        }
+
+        result.success = true;
+        result.envelopeJson = (String) envelopeValidation.get('sanitizedJson');
+        return result;
+    }
+
+    private class ManifestStructureValidation {
+        Boolean success = false;
+        String message;
+        String code;
+        String lwcManifestId;
+    }
+
+    private static ManifestStructureValidation validateSealedLwcManifestStructure(
+        Map<String, Object> manifest,
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId
+    ) {
+        ManifestStructureValidation result = new ManifestStructureValidation();
+
+        if (manifest == null || manifest.isEmpty()) {
+            result.message = 'Sealed manifest is required.';
+            result.code = 'INVALID_MANIFEST';
+            return result;
+        }
+
+        Integer schemaVersion = integerValue(manifest.get('schemaVersion'));
+        if (
+            schemaVersion == null ||
+            schemaVersion != LWC_BACKEND_MANIFEST_SCHEMA_VERSION
+        ) {
+            result.message = 'Unsupported sealed manifest schemaVersion.';
+            result.code = 'INVALID_MANIFEST';
+            return result;
+        }
+
+        String lwcManifestId = stringValue(manifest.get('lwcManifestId'));
+        if (String.isBlank(lwcManifestId)) {
+            result.message = 'lwcManifestId is required.';
+            result.code = 'INVALID_MANIFEST';
+            return result;
+        }
+
+        String integrityDigest = stringValue(manifest.get('integrityDigest'));
+        if (String.isBlank(integrityDigest)) {
+            result.message = 'integrityDigest is required.';
+            result.code = 'INVALID_MANIFEST';
+            return result;
+        }
+
+        if (
+            stringValue(manifest.get('lwcMergeSessionId')) != lwcMergeSessionId
+        ) {
+            result.message = 'Sealed manifest session id mismatch.';
+            result.code = 'CORRELATION_MISMATCH';
+            return result;
+        }
+
+        if (
+            stringValue(manifest.get('comparisonId')) !=
+            String.valueOf(comparisonId)
+        ) {
+            result.message = 'Sealed manifest comparison id mismatch.';
+            result.code = 'CORRELATION_MISMATCH';
+            return result;
+        }
+
+        if (
+            stringValue(manifest.get('deploymentPlanId')) !=
+            String.valueOf(deploymentPlanId)
+        ) {
+            result.message = 'Sealed manifest deployment plan id mismatch.';
+            result.code = 'CORRELATION_MISMATCH';
+            return result;
+        }
+
+        Object bundles = manifest.get('bundles');
+        if (!(bundles instanceof List<Object>)) {
+            result.message = 'Sealed manifest bundles are required.';
+            result.code = 'INVALID_MANIFEST';
+            return result;
+        }
+
+        result.success = true;
+        result.lwcManifestId = lwcManifestId;
+        return result;
+    }
+
+    private static Map<String, Object> validateLwcManifestEnvelope(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String envelopeJson
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'LWC manifest envelope is invalid.'
+        };
+
+        if (String.isBlank(envelopeJson)) {
+            response.put('message', 'Manifest envelope JSON is required.');
+            return response;
+        }
+
+        Map<String, Object> envelope;
+        try {
+            envelope = (Map<String, Object>) JSON.deserializeUntyped(
+                envelopeJson
+            );
+        } catch (Exception e) {
+            response.put('message', 'Manifest envelope JSON is not valid.');
+            response.put('code', 'INVALID_JSON');
+            return response;
+        }
+
+        Integer schemaVersion = integerValue(envelope.get('schemaVersion'));
+        if (
+            schemaVersion == null ||
+            schemaVersion != LWC_MANIFEST_PERSISTENCE_SCHEMA_VERSION
+        ) {
+            response.put('message', 'Unsupported envelope schemaVersion.');
+            response.put('code', 'INVALID_MANIFEST');
+            return response;
+        }
+
+        if (
+            stringValue(envelope.get('comparisonId')) !=
+            String.valueOf(comparisonId)
+        ) {
+            response.put('message', 'Envelope comparison id mismatch.');
+            response.put('code', 'CORRELATION_MISMATCH');
+            return response;
+        }
+
+        if (
+            stringValue(envelope.get('deploymentPlanId')) !=
+            String.valueOf(deploymentPlanId)
+        ) {
+            response.put('message', 'Envelope deployment plan id mismatch.');
+            response.put('code', 'CORRELATION_MISMATCH');
+            return response;
+        }
+
+        Object sealedObj = envelope.get('sealedManifest');
+        if (!(sealedObj instanceof Map<String, Object>)) {
+            response.put('message', 'sealedManifest is required.');
+            response.put('code', 'INVALID_MANIFEST');
+            return response;
+        }
+
+        ManifestStructureValidation manifestValidation =
+            validateSealedLwcManifestStructure(
+                (Map<String, Object>) sealedObj,
+                comparisonId,
+                deploymentPlanId,
+                stringValue(envelope.get('lwcMergeSessionId'))
+            );
+        if (!manifestValidation.success) {
+            response.put('message', manifestValidation.message);
+            response.put('code', manifestValidation.code);
+            return response;
+        }
+
+        Map<String, Object> sanitized = stripSensitiveJsonFields(envelope);
+        response.put('success', true);
+        response.put('message', null);
+        response.put('sanitizedJson', JSON.serialize(sanitized));
+        return response;
+    }
+
+    private static Map<String, Object> persistValidatedLwcManifestEnvelope(
+        Id deploymentPlanId,
+        String envelopeJson
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'Unable to save LWC merge manifest.'
+        };
+
+        if (deploymentPlanId == null) {
+            response.put('message', 'deploymentPlanId is required.');
+            return response;
+        }
+        if (String.isBlank(envelopeJson)) {
+            response.put('message', 'Manifest envelope JSON is required.');
+            return response;
+        }
+
+        Integer payloadLength = envelopeJson.length();
+        if (payloadLength > MAX_INLINE_SNAPSHOT_JSON_LENGTH) {
+            return persistChunkedLwcManifest(deploymentPlanId, envelopeJson);
+        }
+
+        try {
+            update new Deployment_Plan__c(
+                Id = deploymentPlanId,
+                LWC_Merge_Manifest_JSON__c = envelopeJson
+            );
+            deleteChunksForType(
+                deploymentPlanId,
+                SnapshotType.LWC_MERGE_MANIFEST,
+                null
+            );
+            response.put('success', true);
+            response.put('message', null);
+            response.put('storageMode', 'INLINE');
+            response.put('charLength', payloadLength);
+            return response;
+        } catch (Exception e) {
+            System.debug(
+                LoggingLevel.ERROR,
+                'DeploymentPlanController.persistValidatedLwcManifestEnvelope failed: ' +
+                e.getMessage()
+            );
+            response.put('message', e.getMessage());
+            return response;
+        }
+    }
+
+    private static Map<String, Object> persistChunkedLwcManifest(
+        Id deploymentPlanId,
+        String envelopeJson
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'Unable to save LWC merge manifest.'
+        };
+
+        String snapshotKey = EncodingUtil.convertToHex(
+            Crypto.generateAesKey(128)
+        );
+        if (snapshotKey.length() > 36) {
+            snapshotKey = snapshotKey.substring(0, 36);
+        }
+
+        List<String> chunks = splitIntoChunks(
+            envelopeJson,
+            SNAPSHOT_CHUNK_SIZE
+        );
+        Integer totalChunks = chunks.size();
+        String typeName = snapshotTypeName(SnapshotType.LWC_MERGE_MANIFEST);
+        Datetime completedAt = Datetime.now();
+
+        List<Deployment_Plan_Snapshot__c> rows =
+            new List<Deployment_Plan_Snapshot__c>();
+        for (Integer i = 0; i < totalChunks; i++) {
+            rows.add(
+                new Deployment_Plan_Snapshot__c(
+                    Deployment_Plan__c = deploymentPlanId,
+                    Snapshot_Type__c = typeName,
+                    Snapshot_Status__c = SNAPSHOT_STATUS_COMPLETE,
+                    Snapshot_Key__c = snapshotKey,
+                    Chunk_Number__c = i + 1,
+                    Total_Chunks__c = totalChunks,
+                    Payload_Chunk__c = chunks[i],
+                    Completed_At__c = completedAt
+                )
+            );
+        }
+
+        try {
+            insert rows;
+        } catch (Exception insertError) {
+            deleteChunksByKey(
+                deploymentPlanId,
+                SnapshotType.LWC_MERGE_MANIFEST,
+                snapshotKey
+            );
+            response.put('message', insertError.getMessage());
+            return response;
+        }
+
+        try {
+            update new Deployment_Plan__c(
+                Id = deploymentPlanId,
+                LWC_Merge_Manifest_JSON__c = null
+            );
+        } catch (Exception planError) {
+            deleteChunksByKey(
+                deploymentPlanId,
+                SnapshotType.LWC_MERGE_MANIFEST,
+                snapshotKey
+            );
+            response.put('message', planError.getMessage());
+            return response;
+        }
+
+        deleteChunksForType(
+            deploymentPlanId,
+            SnapshotType.LWC_MERGE_MANIFEST,
+            snapshotKey
+        );
+
+        response.put('success', true);
+        response.put('message', null);
+        response.put('storageMode', 'CHUNKED');
+        response.put('charLength', envelopeJson.length());
+        return response;
+    }
+
+    private static String resolveLwcMergeManifestJson(
+        Id deploymentPlanId,
+        String inlineJson
+    ) {
+        if (String.isNotBlank(inlineJson)) {
+            return inlineJson;
+        }
+        return reconstructChunkedSnapshot(
+            deploymentPlanId,
+            SnapshotType.LWC_MERGE_MANIFEST
+        );
+    }
+
+    private static void validateDeploymentPlanForComparison(
+        Id comparisonId,
+        Id deploymentPlanId
+    ) {
+        if (comparisonId == null) {
+            throw new AuraHandledException('comparisonId is required.');
+        }
+        if (deploymentPlanId == null) {
+            throw new AuraHandledException('deploymentPlanId is required.');
+        }
+
+        List<Deployment_Plan__c> plans = [
+            SELECT Id, Metadata_Comparison__c
+            FROM Deployment_Plan__c
+            WHERE Id = :deploymentPlanId
+            LIMIT 1
+        ];
+
+        if (plans.isEmpty()) {
+            throw new AuraHandledException('Deployment Plan was not found.');
+        }
+
+        if (plans[0].Metadata_Comparison__c != comparisonId) {
+            throw new AuraHandledException(
+                'Deployment Plan does not belong to the selected comparison.'
+            );
+        }
+    }
+
+    private static Map<String, Object> parseBackendJsonPayload(String json) {
+        if (String.isBlank(json)) {
+            return null;
+        }
+        try {
+            return (Map<String, Object>) System.JSON.deserializeUntyped(json);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Boolean isBackendFailure(Map<String, Object> payload) {
+        Object success = payload.get('success');
+        if (success == true) {
+            return false;
+        }
+        if (success == false) {
+            return true;
+        }
+        return payload.containsKey('error') || payload.containsKey('code');
+    }
+
+    private static String backendFailureMessage(Map<String, Object> payload) {
+        String error = stringValue(payload.get('error'));
+        if (String.isNotBlank(error)) {
+            return error;
+        }
+        String message = stringValue(payload.get('message'));
+        if (String.isNotBlank(message)) {
+            return message;
+        }
+        return 'Backend response did not include authoritative manifest data.';
+    }
+
+    private static Map<String, Object> stripSensitiveJsonFields(
+        Map<String, Object> node
+    ) {
+        if (node == null) {
+            return new Map<String, Object>();
+        }
+        Map<String, Object> copy = new Map<String, Object>();
+        for (String key : node.keySet()) {
+            if (LWC_SENSITIVE_JSON_KEYS.contains(key)) {
+                continue;
+            }
+            Object value = node.get(key);
+            if (value instanceof Map<String, Object>) {
+                copy.put(
+                    key,
+                    stripSensitiveJsonFields((Map<String, Object>) value)
+                );
+            } else if (value instanceof List<Object>) {
+                copy.put(key, stripSensitiveList((List<Object>) value));
+            } else {
+                copy.put(key, value);
+            }
+        }
+        return copy;
+    }
+
+    private static List<Object> stripSensitiveList(List<Object> values) {
+        List<Object> copy = new List<Object>();
+        if (values == null) {
+            return copy;
+        }
+        for (Object item : values) {
+            if (item instanceof Map<String, Object>) {
+                copy.add(
+                    stripSensitiveJsonFields((Map<String, Object>) item)
+                );
+            } else if (item instanceof List<Object>) {
+                copy.add(stripSensitiveList((List<Object>) item));
+            } else {
+                copy.add(item);
+            }
+        }
+        return copy;
+    }
+
+    private static Integer integerValue(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Integer) {
+            return (Integer) value;
+        }
+        if (value instanceof Long) {
+            return Integer.valueOf(String.valueOf(value));
+        }
+        if (value instanceof Decimal) {
+            return ((Decimal) value).intValue();
+        }
+        try {
+            return Integer.valueOf(String.valueOf(value));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private enum SnapshotType {
         REVIEW,
         SOURCE_VALIDATION,
-        DEPLOYMENT_VALIDATION
+        DEPLOYMENT_VALIDATION,
+        LWC_MERGE_MANIFEST
     }
 
     private static Map<String, Object> saveSnapshot(
@@ -911,6 +1611,9 @@ public with sharing class DeploymentPlanController {
             when DEPLOYMENT_VALIDATION {
                 return 'DEPLOYMENT_VALIDATION';
             }
+            when LWC_MERGE_MANIFEST {
+                return 'LWC_MERGE_MANIFEST';
+            }
         }
         return null;
     }
@@ -934,6 +1637,7 @@ public with sharing class DeploymentPlanController {
         @AuraEnabled public String latestDeploymentValidationStatus;
         @AuraEnabled public Datetime latestDeploymentValidationCompletedAt;
         @AuraEnabled public String latestApexMergeManifestJson;
+        @AuraEnabled public String latestLwcMergeManifestJson;
     }
 
 

@@ -24,6 +24,11 @@
                 <default>false</default>
                 <label>DEPLOYMENT_VALIDATION</label>
             </value>
+            <value>
+                <fullName>LWC_MERGE_MANIFEST</fullName>
+                <default>false</default>
+                <label>LWC_MERGE_MANIFEST</label>
+            </value>
         </valueSetDefinition>
     </valueSet>
 </CustomField>

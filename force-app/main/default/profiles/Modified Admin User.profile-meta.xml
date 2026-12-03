@@ -253,6 +253,10 @@
         <enabled>false</enabled>
     </classAccesses>
     <classAccesses>
+        <apexClass>DeploymentPlanLwcManifestTest</apexClass>
+        <enabled>false</enabled>
+    </classAccesses>
+    <classAccesses>
         <apexClass>DeploymentReviewController</apexClass>
         <enabled>false</enabled>
     </classAccesses>
@@ -359,6 +363,14 @@
     <classAccesses>
         <apexClass>LightningSelfRegisterControllerTest</apexClass>
         <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>LwcMergeController</apexClass>
+        <enabled>false</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>LwcMergeControllerTest</apexClass>
+        <enabled>false</enabled>
     </classAccesses>
     <classAccesses>
         <apexClass>MetadataComparisonController</apexClass>
@@ -2866,6 +2878,11 @@
         <editable>true</editable>
         <field>Deployment_Plan__c.Destination_Org__c</field>
         <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
+        <field>Deployment_Plan__c.LWC_Merge_Manifest_JSON__c</field>
+        <readable>false</readable>
     </fieldPermissions>
     <fieldPermissions>
         <editable>false</editable>

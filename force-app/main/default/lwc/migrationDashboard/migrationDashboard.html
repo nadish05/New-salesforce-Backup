@@ -1678,6 +1678,28 @@
                             test classes are ready to move forward.
                         </p>
 
+                        <p
+                            class="slds-text-body_small slds-m-bottom_small"
+                            role="status">
+                            {mergeStepStatusLine}
+                        </p>
+
+                        <template if:true={lwcHydrationMessage}>
+                            <div
+                                class="slds-notify slds-notify_alert slds-alert_warning slds-m-bottom_small"
+                                role="status">
+                                {lwcHydrationMessage}
+                            </div>
+                        </template>
+
+                        <template if:true={lwcMergeEligibilityError}>
+                            <div
+                                class="slds-notify slds-notify_alert slds-alert_error slds-m-bottom_small"
+                                role="alert">
+                                {lwcMergeEligibilityError}
+                            </div>
+                        </template>
+
                         <template if:true={showStage4ApexMergeWorkspace}>
                             <c-apex-merge-stage
                                 comparison-id={selectedComparison}
@@ -1690,9 +1712,48 @@
                             </c-apex-merge-stage>
                         </template>
 
+                        <template if:true={showReturnToReviewFromLwcButton}>
+                            <div class="slds-m-bottom_small">
+                                <lightning-button
+                                    label="Back to Deployment Review"
+                                    variant="neutral"
+                                    onclick={handleReturnToReviewFromLwc}>
+                                </lightning-button>
+                            </div>
+                        </template>
+
+                        <template if:true={showStage4LwcMergeWorkspace}>
+                            <c-lwc-merge-stage
+                                comparison-id={selectedComparison}
+                                deployment-plan-id={currentDeploymentPlanId}
+                                eligible-bundles={eligibleLwcBundlesForMerge}
+                                source-branch={sourceBranch}
+                                destination-branch={destinationBranch}
+                                apex-merge-binding-version={mergeBindingVersion}
+                                suppress-auto-session-create={lwcSuppressAutoSessionForComponent}
+                                inspection-mode={lwcMergeInspectionMode}
+                                resume-session-id={lwcMergeSessionId}
+                                block-git-mutations={lwcGitMutationBlockedByLifecycle}
+                                onlwmergecomplete={handleLwcMergeComplete}
+                                onlwmergepublicationinvalidated={handleLwcMergePublicationInvalidated}
+                                onlwmergegitmutationpending={handleLwcMergeGitMutationPending}>
+                            </c-lwc-merge-stage>
+                        </template>
+
                         <!-- PHASE 3 — Deployment Review workspace (relocated HTML only) -->
                         <template if:true={selectedComparisonDetails}>
                         <template if:true={showStage4ReviewSection}>
+
+                        <template if:true={showViewLwcMergeButton}>
+                            <div class="slds-m-bottom_small">
+                                <lightning-button
+                                    label="View LWC Merge"
+                                    variant="neutral"
+                                    title="Return to the completed LWC merge session for inspection or Git revert"
+                                    onclick={handleViewLwcMerge}>
+                                </lightning-button>
+                            </div>
+                        </template>
 
                         <div class="section-card">
                             <div class="section-card-header results-card-header">

@@ -13,6 +13,11 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>true</editable>
+        <field>Deployment_Plan__c.LWC_Merge_Manifest_JSON__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
         <field>Deployment_Plan__c.Latest_Deploy_Val_Completed_At__c</field>
         <readable>true</readable>
     </fieldPermissions>
