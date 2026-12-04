@@ -284,3 +284,120 @@
     background: var(--lwc-card-background);
     border: 1px solid var(--lwc-border);
 }
+
+.lwc-file-view-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.lwc-file-view-tab {
+    font-size: 0.75rem;
+    padding: 0.35rem 0.65rem;
+    border: 1px solid var(--lwc-border);
+    border-radius: 6px;
+    background: var(--lwc-card-bg);
+    color: var(--lwc-text-secondary);
+    cursor: pointer;
+}
+
+.lwc-file-view-tab_active {
+    border-color: var(--lwc-accent);
+    color: var(--lwc-navy);
+    font-weight: 600;
+}
+
+.lwc-code-compare {
+    border: 1px solid var(--lwc-border);
+    border-radius: var(--lwc-radius);
+    padding: 0.75rem;
+    background: var(--lwc-card-bg);
+}
+
+.lwc-diff-table-wrap {
+    overflow: auto;
+    max-height: 16rem;
+}
+
+.lwc-diff-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.7rem;
+}
+
+.lwc-diff-table th,
+.lwc-diff-col {
+    vertical-align: top;
+    border: 1px solid var(--lwc-border);
+    padding: 0.25rem;
+    min-width: 8rem;
+}
+
+.lwc-diff-col_source {
+    background: rgba(70, 95, 255, 0.04);
+}
+
+.lwc-diff-col_dest {
+    background: rgba(22, 133, 107, 0.05);
+}
+
+.lwc-merge-code-pane,
+.lwc-merge-preview-text {
+    margin: 0;
+    white-space: pre;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.7rem;
+    line-height: 1.35;
+    max-height: 14rem;
+    overflow: auto;
+}
+
+.lwc-diff-placeholder {
+    margin: 0;
+    color: var(--lwc-text-secondary);
+    font-style: italic;
+    font-size: 0.75rem;
+}
+
+.lwc-diff-side-by-side {
+    max-height: 18rem;
+    overflow: auto;
+    border: 1px solid var(--lwc-border);
+    border-radius: 6px;
+    margin-top: 0.35rem;
+}
+
+.lwc-diff-side-row {
+    display: grid;
+    grid-template-columns: 2.25rem 1fr 2.25rem 1fr;
+    gap: 0.25rem;
+    align-items: start;
+    border-bottom: 1px solid var(--lwc-border);
+    padding: 0.1rem 0.25rem;
+}
+
+.lwc-diff-lineno {
+    color: var(--lwc-text-secondary);
+    font-size: 0.65rem;
+    text-align: right;
+    padding-top: 0.15rem;
+}
+
+.lwc-diff-side-row pre {
+    margin: 0;
+    white-space: pre;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.68rem;
+}
+
+.lwc-diff-row_added {
+    background: rgba(22, 133, 107, 0.12);
+}
+
+.lwc-diff-row_removed {
+    background: rgba(194, 65, 75, 0.1);
+}
+
+.lwc-diff-row_changed {
+    background: rgba(183, 121, 31, 0.12);
+}

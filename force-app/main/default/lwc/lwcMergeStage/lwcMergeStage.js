@@ -27,6 +27,15 @@ import {
     buildSelectedDeclarationDetail
 } from './lwcMergeDeclarationModel';
 import {
+    buildApexContentRequestJson,
+    buildContentRequestDescriptor,
+    buildFileContentPresentation,
+    contentResponseMatchesRequest,
+    fileAllowsWholeFileFallback,
+    fileHasResolvableDeclarationChoices,
+    isBoundedContentProjection
+} from './lwcMergeContentModel';
+import {
     SESSION_STATUS_SEALED,
     PUBLISH_STATE,
     REVERT_STATE,
@@ -54,6 +63,9 @@ const SESSION_EXPIRED_CODES = new Set([
 
 const STALE_GIT_PIN_CODE = 'LWC_STALE_GIT_PINS';
 const STALE_REVISION_CODE = 'LWC_STALE_REVISION';
+
+const FILE_VIEW_FULL_FILE = 'FULL_FILE';
+const FILE_VIEW_METHOD_MERGE = 'METHOD_MERGE';
 
 export default class LwcMergeStage extends LightningElement {
     _comparisonId;
@@ -122,7 +134,13 @@ export default class LwcMergeStage extends LightningElement {
     @track sessionError;
     @track selectedFileKey;
     @track selectedDeclarationId;
+    @track selectedFileViewMode = FILE_VIEW_FULL_FILE;
     @track liveRegionMessage;
+    @track isLoadingFileContent = false;
+    @track fileContentError = null;
+    @track fileContentPresentation = null;
+    @track wholeFileConfirmVisible = false;
+    @track wholeFileConfirmStrategy = null;
 
     @track isCreatingSession = false;
     @track isPreviewing = false;
@@ -153,6 +171,9 @@ export default class LwcMergeStage extends LightningElement {
     _mutationInFlight = false;
     _persistInFlight = false;
     _completionContextKey = null;
+    _fileContentRequestSeq = 0;
+    _activeFileContentDescriptor = null;
+    _lastContentLoadedFileKey = null;
 
     @api
     get apexMergeBindingVersion() {
@@ -511,14 +532,80 @@ export default class LwcMergeStage extends LightningElement {
         return null;
     }
 
+    get showFileViewTabs() {
+        const file = this.selectedFile;
+        return Boolean(
+            file &&
+                (file.isMethodMerge ||
+                    file.methodMergePreview?.declarations?.length)
+        );
+    }
+
+    get isFullFileViewActive() {
+        return this.selectedFileViewMode !== FILE_VIEW_METHOD_MERGE;
+    }
+
+    get isMethodMergeViewActive() {
+        return this.selectedFileViewMode === FILE_VIEW_METHOD_MERGE;
+    }
+
+    get fullFileViewTabClass() {
+        return this.isFullFileViewActive
+            ? 'lwc-file-view-tab lwc-file-view-tab_active'
+            : 'lwc-file-view-tab';
+    }
+
+    get methodMergeViewTabClass() {
+        return this.isMethodMergeViewActive
+            ? 'lwc-file-view-tab lwc-file-view-tab_active'
+            : 'lwc-file-view-tab';
+    }
+
     get showDeclarationMergePanel() {
         const file = this.selectedFile;
-        return (
-            file &&
-            (file.isMethodMerge ||
+        if (!file || !this.isMethodMergeViewActive) {
+            return false;
+        }
+        return Boolean(
+            file.isMethodMerge ||
                 file.resolutionStatus === RESOLUTION_STATUS.METHOD_MERGE_REQUIRED ||
-                file.methodMergePreview)
+                file.methodMergePreview
         );
+    }
+
+    get showFullFileComparisonPanel() {
+        return Boolean(this.selectedFile && this.isFullFileViewActive);
+    }
+
+    get selectedFileAllowsWholeFileFallback() {
+        return fileAllowsWholeFileFallback(this.selectedFile);
+    }
+
+    get showLegacyConflictPreviewText() {
+        return (
+            this.selectedFile?.previewText &&
+            !this.fileContentPresentation &&
+            !this.isLoadingFileContent
+        );
+    }
+
+    get sourceDestDiffRows() {
+        return this.fileContentPresentation?.sourceDestDiff?.rows || [];
+    }
+
+    get sourceDestDiffFallback() {
+        return this.fileContentPresentation?.sourceDestDiff?.fallback === true;
+    }
+
+    get showAuthoritativeProposedPanel() {
+        const presentation = this.fileContentPresentation;
+        if (!presentation) {
+            return false;
+        }
+        if (presentation.proposedAvailable) {
+            return true;
+        }
+        return Boolean(presentation.proposedMessage);
     }
 
     get methodMergeSummary() {
@@ -551,8 +638,25 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     get showComposedJavascriptPreview() {
+        if (this.fileContentPresentation?.proposedAvailable) {
+            return true;
+        }
         const content = this.methodMergeSummary?.composedContent;
         return typeof content === 'string' && content.length > 0;
+    }
+
+    get composedJavascriptPreviewText() {
+        if (this.fileContentPresentation?.proposedAvailable) {
+            return this.fileContentPresentation.proposedText;
+        }
+        return this.methodMergeSummary?.composedContent || '';
+    }
+
+    get wholeFileConfirmLine() {
+        if (!this.wholeFileConfirmVisible) {
+            return '';
+        }
+        return 'Accepting the entire file will discard existing declaration-level choices for this file.';
     }
 
     get parseFailureRows() {
@@ -659,8 +763,46 @@ export default class LwcMergeStage extends LightningElement {
     handleFileSelect(event) {
         this.selectedFileKey = event.currentTarget.dataset.fileKey;
         this.selectedDeclarationId = null;
+        this.selectedFileViewMode = FILE_VIEW_FULL_FILE;
+        this.wholeFileConfirmVisible = false;
+        this._lastContentLoadedFileKey = null;
         this._ensureDefaultDeclarationSelection();
         this._rebuildBundleRows();
+    }
+
+    handleSelectFullFileView() {
+        this.selectedFileViewMode = FILE_VIEW_FULL_FILE;
+    }
+
+    handleSelectMethodMergeView() {
+        if (this.showFileViewTabs) {
+            this.selectedFileViewMode = FILE_VIEW_METHOD_MERGE;
+        }
+    }
+
+    handleWholeFileAcceptSource() {
+        this._beginWholeFileResolve(STRATEGY_ACCEPT_SOURCE);
+    }
+
+    handleWholeFileAcceptDestination() {
+        this._beginWholeFileResolve(STRATEGY_ACCEPT_DESTINATION);
+    }
+
+    handleConfirmWholeFileResolve() {
+        const strategy = this.wholeFileConfirmStrategy;
+        this.wholeFileConfirmVisible = false;
+        this.wholeFileConfirmStrategy = null;
+        if (!strategy || !this.selectedFileKey) {
+            return;
+        }
+        void this._resolveFile(this.selectedFileKey, strategy, {
+            wholeFileFallback: true
+        });
+    }
+
+    handleCancelWholeFileResolve() {
+        this.wholeFileConfirmVisible = false;
+        this.wholeFileConfirmStrategy = null;
     }
 
     handleDeclarationSelect(event) {
@@ -936,6 +1078,7 @@ export default class LwcMergeStage extends LightningElement {
             }
 
             this._ensureDefaultDeclarationSelection(declarationId);
+            await this._refreshSelectedFileContent();
             this._announce('Server recorded declaration resolution.');
         } catch (error) {
             if (token === this._contextToken) {
@@ -949,13 +1092,18 @@ export default class LwcMergeStage extends LightningElement {
         }
     }
 
-    async _resolveFile(fileKey, strategy) {
+    async _resolveFile(fileKey, strategy, options = {}) {
         if (this._mutationInFlight || !fileKey) {
             return;
         }
 
         const file = this._findFileRow(fileKey);
-        if (!file || !file.allowsResolve) {
+        const wholeFileFallback = options.wholeFileFallback === true;
+        const allowed =
+            file &&
+            (file.allowsResolve ||
+                (wholeFileFallback && fileAllowsWholeFileFallback(file)));
+        if (!allowed) {
             return;
         }
         if (this.sessionRevision == null) {
@@ -999,6 +1147,8 @@ export default class LwcMergeStage extends LightningElement {
             if (!this._applySessionPayload(payload, 'Unable to apply resolution.')) {
                 return;
             }
+            this.selectedFileViewMode = FILE_VIEW_FULL_FILE;
+            await this._refreshSelectedFileContent();
             this._announce(`Server accepted ${strategy.replace('ACCEPT_', '').toLowerCase()} resolution.`);
         } catch (error) {
             if (token === this._contextToken) {
@@ -1560,6 +1710,10 @@ export default class LwcMergeStage extends LightningElement {
             return false;
         }
 
+        if (isBoundedContentProjection(payload)) {
+            return true;
+        }
+
         if (payload.lwcMergeSessionId) {
             this.lwcMergeSessionId = payload.lwcMergeSessionId;
         }
@@ -1617,6 +1771,16 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         this._ensureDefaultDeclarationSelection();
+
+        if (
+            this.hasPreview &&
+            this.selectedFileKey &&
+            this.selectedFileKey !== this._lastContentLoadedFileKey &&
+            !this.isLoadingFileContent
+        ) {
+            this._lastContentLoadedFileKey = this.selectedFileKey;
+            void this._loadSelectedFileContent();
+        }
     }
 
     _findBundleForSelectedFile() {
@@ -1801,8 +1965,136 @@ export default class LwcMergeStage extends LightningElement {
         }
     }
 
+    _clearSelectedFileContent() {
+        this.fileContentPresentation = null;
+        this.fileContentError = null;
+        this.isLoadingFileContent = false;
+        this._activeFileContentDescriptor = null;
+        this._lastContentLoadedFileKey = null;
+    }
+
+    _buildSelectedFileContentDescriptor() {
+        const file = this.selectedFile;
+        if (!file || !this.lwcMergeSessionId || this.sessionRevision == null) {
+            return null;
+        }
+        return buildContentRequestDescriptor({
+            sessionId: this.lwcMergeSessionId,
+            bundleIdentity: file.bundleIdentity,
+            relativePath: file.relativePath,
+            revision: this.sessionRevision,
+            comparisonId: this.comparisonId,
+            deploymentPlanId: this.deploymentPlanId
+        });
+    }
+
+    async _loadSelectedFileContent() {
+        const descriptor = this._buildSelectedFileContentDescriptor();
+        if (!descriptor) {
+            this._clearSelectedFileContent();
+            return;
+        }
+
+        const seq = (this._fileContentRequestSeq += 1);
+        this._activeFileContentDescriptor = descriptor;
+        this.isLoadingFileContent = true;
+        this.fileContentError = null;
+        this.fileContentPresentation = null;
+
+        const contentRequestJson = buildApexContentRequestJson(descriptor);
+        if (!contentRequestJson) {
+            this.isLoadingFileContent = false;
+            return;
+        }
+
+        const token = this._contextToken;
+
+        try {
+            const raw = await getLwcMergeSession({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                lwcMergeSessionId: descriptor.sessionId,
+                contentRequestJson
+            });
+            if (
+                token !== this._contextToken ||
+                seq !== this._fileContentRequestSeq
+            ) {
+                return;
+            }
+
+            const payload = parseControllerJson(raw);
+            if (payload.success === false) {
+                const code = payload?.code;
+                if (code === STALE_REVISION_CODE) {
+                    this._clearSelectedFileContent();
+                    await this._refreshSessionRead();
+                    if (
+                        this.selectedFile &&
+                        token === this._contextToken &&
+                        seq === this._fileContentRequestSeq
+                    ) {
+                        await this._loadSelectedFileContent();
+                    }
+                    return;
+                }
+                this.fileContentError = extractUserMessage(
+                    payload,
+                    'Unable to load file content.'
+                );
+                return;
+            }
+
+            const preview = payload.fileContentPreview;
+            if (
+                !contentResponseMatchesRequest(descriptor, payload, preview)
+            ) {
+                return;
+            }
+
+            this.fileContentPresentation =
+                buildFileContentPresentation(preview);
+        } catch (error) {
+            if (
+                token === this._contextToken &&
+                seq === this._fileContentRequestSeq
+            ) {
+                this.fileContentError = extractUserMessage(
+                    error?.body,
+                    'Unable to load file content.'
+                );
+            }
+        } finally {
+            if (
+                token === this._contextToken &&
+                seq === this._fileContentRequestSeq
+            ) {
+                this.isLoadingFileContent = false;
+            }
+        }
+    }
+
+    async _refreshSelectedFileContent() {
+        await this._loadSelectedFileContent();
+    }
+
+    _beginWholeFileResolve(strategy) {
+        const file = this.selectedFile;
+        if (!file || !fileAllowsWholeFileFallback(file)) {
+            return;
+        }
+        if (fileHasResolvableDeclarationChoices(file)) {
+            this.wholeFileConfirmStrategy = strategy;
+            this.wholeFileConfirmVisible = true;
+            return;
+        }
+        void this._resolveFile(file.key, strategy, { wholeFileFallback: true });
+    }
+
     _invalidateLocalContext() {
         this._contextToken += 1;
+        this._fileContentRequestSeq += 1;
+        this._clearSelectedFileContent();
         this.lwcMergeSessionId = null;
         this._sessionBundles = [];
         this.bundleRows = [];

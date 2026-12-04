@@ -314,6 +314,68 @@ private class LwcMergeControllerTest {
     }
 
     @IsTest
+    static void getLwcMergeSession_forwardsContentRequest() {
+        resetCalloutCount();
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planFor(comparisonId);
+        LwcCaptureMock mock = new LwcCaptureMock(
+            200,
+            '{"success":true,"lwcMergeSessionId":"lwc_read","revision":3,"sessionEnvelopeProjection":"CONTENT_READ_BOUNDED","fileContentPreview":{"bundleId":"' +
+                BUNDLE_ID +
+                '","relativePath":"force-app/main/default/lwc/customerDashboard/customerDashboard.js","revision":3}}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String requestJson =
+            '{"bundleId":"' +
+            BUNDLE_ID +
+            '","relativePath":"force-app/main/default/lwc/customerDashboard/customerDashboard.js","expectedRevision":3}';
+
+        Test.startTest();
+        String result = LwcMergeController.getLwcMergeSession(
+            comparisonId,
+            plan.Id,
+            'lwc_read',
+            requestJson
+        );
+        Test.stopTest();
+
+        System.assertEquals(1, calloutCount);
+        System.assert(result.contains('CONTENT_READ_BOUNDED'), result);
+        Map<String, Object> req =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assert(req.containsKey('contentRequest'), mock.body);
+        Map<String, Object> contentRequest =
+            (Map<String, Object>) req.get('contentRequest');
+        System.assertEquals(BUNDLE_ID, contentRequest.get('bundleId'));
+        System.assertEquals(
+            'force-app/main/default/lwc/customerDashboard/customerDashboard.js',
+            contentRequest.get('relativePath')
+        );
+        System.assertEquals(3, contentRequest.get('expectedRevision'));
+        System.assert(!result.contains(MOCK_RT), 'Response must not leak credentials');
+    }
+
+    @IsTest
+    static void getLwcMergeSession_invalidContentRequest_rejectedLocally() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planFor(comparisonId);
+        resetCalloutCount();
+
+        Test.startTest();
+        String result = LwcMergeController.getLwcMergeSession(
+            comparisonId,
+            plan.Id,
+            'lwc_read',
+            '{"bundleId":"","relativePath":"x.js"}'
+        );
+        Test.stopTest();
+
+        System.assertEquals(0, calloutCount);
+        System.assert(result.contains('contentRequest requires'), result);
+    }
+
+    @IsTest
     static void getLwcMergeSession_backend404_preservesBody() {
         Id comparisonId = seedComparisonAndPlan();
         Deployment_Plan__c plan = planFor(comparisonId);

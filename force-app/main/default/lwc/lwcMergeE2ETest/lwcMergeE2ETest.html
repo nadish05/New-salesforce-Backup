@@ -1,3 +1,18 @@
 <template>
-    
+    <lightning-card title="LWC Merge - Destination Updated">
+        <div class="container">
+            <p class="message">{message}</p>
+
+            <div class="actions">
+                <lightning-button label="Destination Greeting" variant="brand" onclick={handleDestinationGreeting}>
+                </lightning-button>
+
+                <lightning-button label="Selected Merge Greeting" onclick={handleSelectedGreeting}>
+                </lightning-button>
+
+                <lightning-button label="Reset" onclick={handleReset}>
+                </lightning-button>
+            </div>
+        </div>
+    </lightning-card>
 </template>

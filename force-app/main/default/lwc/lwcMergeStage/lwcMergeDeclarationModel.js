@@ -11,8 +11,16 @@ export const DECLARATION_STATUS = {
 
 const SOURCE_GAP_KIND = 'SOURCE_GAP';
 
-function branchTextLabel(text, branchName) {
+function branchTextLabel(text, branchName, options = {}) {
+    const baseAbsent =
+        options.baseAbsent === true || options.baseAvailability === 'ABSENT';
+    if (baseAbsent && branchName === 'base') {
+        return 'Base not available';
+    }
     if (text === null || text === undefined) {
+        if (branchName === 'base') {
+            return 'Base not available';
+        }
         return `Absent in ${branchName}`;
     }
     return String(text);
@@ -136,6 +144,10 @@ export function buildDeclarationPresentationRows(
         return [];
     }
 
+    const previewBaseAbsent =
+        methodMergePreview.baseAbsent === true ||
+        methodMergePreview.baseAvailability === 'ABSENT';
+
     return methodMergePreview.declarations.map((declaration) => {
         const key = declaration.declarationId;
         const isGap =
@@ -144,6 +156,10 @@ export function buildDeclarationPresentationRows(
             (declaration.declarationId || '').includes(':gap:');
 
         const gapLabel = isGap ? 'Structural region (SOURCE_GAP)' : null;
+        const declarationBaseAbsent =
+            declaration.baseAbsent === true ||
+            declaration.baseAvailability === 'ABSENT' ||
+            previewBaseAbsent;
 
         return {
             key,
@@ -167,7 +183,10 @@ export function buildDeclarationPresentationRows(
                 declaration.requiresDeletionApproval === true,
             selectedDeclaration: key === selectedDeclarationId,
             ariaCurrent: key === selectedDeclarationId ? 'true' : undefined,
-            baseTextLabel: branchTextLabel(declaration.baseText, 'base'),
+            baseTextLabel: branchTextLabel(declaration.baseText, 'base', {
+                baseAbsent: declarationBaseAbsent,
+                baseAvailability: declaration.baseAvailability
+            }),
             sourceTextLabel: branchTextLabel(declaration.sourceText, 'source'),
             destinationTextLabel: branchTextLabel(
                 declaration.destText ?? declaration.destinationText,

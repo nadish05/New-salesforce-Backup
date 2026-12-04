@@ -211,35 +211,193 @@
                                     </p>
                                 </template>
 
-                                <template if:true={selectedFile.previewText}>
-                                    <pre class="lwc-merge-preview-text" aria-label="Conflict preview text">
-{selectedFile.previewText}</pre>
-                                </template>
-
-                                <template if:true={selectedFile.allowsResolve}>
+                                <template if:true={showFileViewTabs}>
                                     <div
-                                        class="slds-button-group slds-m-vertical_small"
-                                        role="group"
-                                        aria-label="File conflict resolution">
-                                        <lightning-button
-                                            label="Accept source"
-                                            data-file-key={selectedFile.key}
-                                            onclick={handleAcceptSource}
-                                            disabled={isMutationDisabled}>
-                                        </lightning-button>
-                                        <lightning-button
-                                            label="Accept destination"
-                                            data-file-key={selectedFile.key}
-                                            onclick={handleAcceptDestination}
-                                            disabled={isMutationDisabled}>
-                                        </lightning-button>
+                                        class="lwc-file-view-tabs slds-m-vertical_x-small"
+                                        role="tablist"
+                                        aria-label="File comparison views">
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={isFullFileViewActive}
+                                            class={fullFileViewTabClass}
+                                            onclick={handleSelectFullFileView}>
+                                            Full file comparison
+                                        </button>
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={isMethodMergeViewActive}
+                                            class={methodMergeViewTabClass}
+                                            onclick={handleSelectMethodMergeView}>
+                                            Method merge preview
+                                        </button>
                                     </div>
                                 </template>
 
-                                <template if:false={selectedFile.allowsResolve}>
-                                    <p class="slds-text-body_small slds-m-vertical_x-small">
-                                        {selectedFile.resolveDisabledReason}
-                                    </p>
+                                <template if:true={showFullFileComparisonPanel}>
+                                    <section
+                                        class="lwc-code-compare slds-m-vertical_small"
+                                        aria-label="Full file comparison">
+                                        <template if:true={isLoadingFileContent}>
+                                            <lightning-spinner
+                                                alternative-text="Loading file content"
+                                                size="small">
+                                            </lightning-spinner>
+                                        </template>
+                                        <template if:true={fileContentError}>
+                                            <p class="slds-text-color_error slds-text-body_small" role="alert">
+                                                {fileContentError}
+                                            </p>
+                                        </template>
+                                        <template if:true={fileContentPresentation}>
+                                            <p class="slds-text-body_small" role="status">
+                                                Resolution: {fileContentPresentation.resolutionStatus}
+                                            </p>
+                                            <div class="lwc-diff-table-wrap">
+                                                <table class="lwc-diff-table">
+                                                    <thead>
+                                                        <tr>
+                                                            <th scope="col">Base</th>
+                                                            <th scope="col">Source</th>
+                                                            <th scope="col">Destination</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <tr>
+                                                            <td class="lwc-diff-col">
+                                                                <template if:true={fileContentPresentation.base.showCode}>
+                                                                    <pre class="lwc-merge-code-pane">{fileContentPresentation.base.text}</pre>
+                                                                </template>
+                                                                <template if:false={fileContentPresentation.base.showCode}>
+                                                                    <p class="lwc-diff-placeholder">{fileContentPresentation.base.message}</p>
+                                                                </template>
+                                                            </td>
+                                                            <td class="lwc-diff-col lwc-diff-col_source">
+                                                                <template if:true={fileContentPresentation.source.showCode}>
+                                                                    <pre class="lwc-merge-code-pane">{fileContentPresentation.source.text}</pre>
+                                                                </template>
+                                                                <template if:false={fileContentPresentation.source.showCode}>
+                                                                    <p class="lwc-diff-placeholder">{fileContentPresentation.source.message}</p>
+                                                                </template>
+                                                            </td>
+                                                            <td class="lwc-diff-col lwc-diff-col_dest">
+                                                                <template if:true={fileContentPresentation.destination.showCode}>
+                                                                    <pre class="lwc-merge-code-pane">{fileContentPresentation.destination.text}</pre>
+                                                                </template>
+                                                                <template if:false={fileContentPresentation.destination.showCode}>
+                                                                    <p class="lwc-diff-placeholder">{fileContentPresentation.destination.message}</p>
+                                                                </template>
+                                                            </td>
+                                                        </tr>
+                                                    </tbody>
+                                                </table>
+                                            </div>
+
+                                            <h4 class="slds-text-title_bold slds-m-top_small">
+                                                Source vs destination differences
+                                            </h4>
+                                            <template if:true={sourceDestDiffFallback}>
+                                                <p class="slds-text-body_small">
+                                                    Showing plain comparison (diff complexity limit reached).
+                                                </p>
+                                            </template>
+                                            <div class="lwc-diff-side-by-side">
+                                                <template for:each={sourceDestDiffRows} for:item="row">
+                                                    <div key={row.key} class="lwc-diff-side-row">
+                                                        <span class="lwc-diff-lineno">{row.leftLineNumber}</span>
+                                                        <pre class={row.leftRowClass}>{row.leftText}</pre>
+                                                        <span class="lwc-diff-lineno">{row.rightLineNumber}</span>
+                                                        <pre class={row.rightRowClass}>{row.rightText}</pre>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </template>
+
+                                        <template if:true={showLegacyConflictPreviewText}>
+                                            <pre class="lwc-merge-preview-text" aria-label="Conflict preview text">
+{selectedFile.previewText}</pre>
+                                        </template>
+
+                                        <template if:true={selectedFile.allowsResolve}>
+                                            <div
+                                                class="slds-button-group slds-m-vertical_small"
+                                                role="group"
+                                                aria-label="File conflict resolution">
+                                                <lightning-button
+                                                    label="Accept source (entire file)"
+                                                    data-file-key={selectedFile.key}
+                                                    onclick={handleAcceptSource}
+                                                    disabled={isMutationDisabled}>
+                                                </lightning-button>
+                                                <lightning-button
+                                                    label="Accept destination (entire file)"
+                                                    data-file-key={selectedFile.key}
+                                                    onclick={handleAcceptDestination}
+                                                    disabled={isMutationDisabled}>
+                                                </lightning-button>
+                                            </div>
+                                        </template>
+
+                                        <template if:true={selectedFileAllowsWholeFileFallback}>
+                                            <template if:false={selectedFile.allowsResolve}>
+                                                <div
+                                                    class="slds-button-group slds-m-vertical_small"
+                                                    role="group"
+                                                    aria-label="Whole file fallback resolution">
+                                                    <lightning-button
+                                                        label="Accept entire source file"
+                                                        onclick={handleWholeFileAcceptSource}
+                                                        disabled={isMutationDisabled}>
+                                                    </lightning-button>
+                                                    <lightning-button
+                                                        label="Accept entire destination file"
+                                                        onclick={handleWholeFileAcceptDestination}
+                                                        disabled={isMutationDisabled}>
+                                                    </lightning-button>
+                                                </div>
+                                            </template>
+                                        </template>
+
+                                        <template if:false={selectedFile.allowsResolve}>
+                                            <template if:false={selectedFileAllowsWholeFileFallback}>
+                                                <p class="slds-text-body_small slds-m-vertical_x-small">
+                                                    {selectedFile.resolveDisabledReason}
+                                                </p>
+                                            </template>
+                                        </template>
+
+                                        <template if:true={wholeFileConfirmVisible}>
+                                            <section class="lwc-merge-confirm-panel slds-box slds-m-top_small" role="dialog" aria-label="Confirm whole file resolution">
+                                                <p class="slds-text-body_small">{wholeFileConfirmLine}</p>
+                                                <div class="slds-m-top_small">
+                                                    <lightning-button
+                                                        label="Confirm whole file choice"
+                                                        variant="brand"
+                                                        onclick={handleConfirmWholeFileResolve}>
+                                                    </lightning-button>
+                                                    <lightning-button
+                                                        label="Cancel"
+                                                        variant="neutral"
+                                                        class="slds-m-left_x-small"
+                                                        onclick={handleCancelWholeFileResolve}>
+                                                    </lightning-button>
+                                                </div>
+                                            </section>
+                                        </template>
+
+                                        <template if:true={showAuthoritativeProposedPanel}>
+                                            <section class="lwc-composed-preview slds-m-top_medium" aria-label="Authoritative resolved file">
+                                                <h4 class="slds-text-title_bold">Authoritative resolved file</h4>
+                                                <template if:true={fileContentPresentation.proposedAvailable}>
+                                                    <pre class="lwc-merge-preview-text">{composedJavascriptPreviewText}</pre>
+                                                </template>
+                                                <template if:false={fileContentPresentation.proposedAvailable}>
+                                                    <p class="slds-text-body_small">{fileContentPresentation.proposedMessage}</p>
+                                                </template>
+                                            </section>
+                                        </template>
+                                    </section>
                                 </template>
 
                                 <template if:true={showDeclarationMergePanel}>
@@ -384,7 +542,7 @@
                                         <template if:true={showComposedJavascriptPreview}>
                                             <section class="lwc-composed-preview slds-m-top_small" aria-label="Composed JavaScript preview">
                                                 <h5 class="slds-text-title_bold">Server-composed JavaScript (read-only)</h5>
-                                                <pre class="lwc-merge-preview-text">{methodMergeSummary.composedContent}</pre>
+                                                <pre class="lwc-merge-preview-text">{composedJavascriptPreviewText}</pre>
                                             </section>
                                         </template>
                                     </section>

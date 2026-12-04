@@ -12,6 +12,38 @@ export const BUNDLE_IDENTITY =
 export const MAIN_JS_RELATIVE =
     'force-app/main/default/lwc/customerDashboard/customerDashboard.js';
 
+export function boundedContentReadResponse(options = {}) {
+    const revision = options.revision ?? 2;
+    const relativePath = options.relativePath || MAIN_JS_RELATIVE;
+    return {
+        success: true,
+        lwcMergeSessionId: options.lwcMergeSessionId || 'lwc_sess_ui_1',
+        revision,
+        sessionEnvelopeProjection: 'CONTENT_READ_BOUNDED',
+        fileContentPreview: {
+            bundleId: BUNDLE_IDENTITY,
+            relativePath,
+            revision,
+            fileType: 'javascript',
+            changeClassification: 'BOTH_MODIFIED_DIFFERENTLY',
+            resolutionStatus: options.resolutionStatus || 'METHOD_MERGE_REQUIRED',
+            base: { availability: 'ABSENT', text: null },
+            source: {
+                availability: 'PRESENT',
+                text: options.sourceText || 'source preview'
+            },
+            destination: {
+                availability: 'PRESENT',
+                text: options.destinationText || 'destination preview'
+            },
+            proposed: options.proposed || {
+                availability: 'UNRESOLVED',
+                text: null
+            }
+        }
+    };
+}
+
 export const DECL_CALCULATE_TOTAL =
     'class:CustomerDashboard:instance:method:calculateTotal';
 
@@ -462,5 +494,155 @@ export function revertVerifiedResponse() {
             freshRemoteVerification: true,
             verificationScope: 'fresh_remote_observation'
         }
+    };
+}
+
+export const E2E_BUNDLE_IDENTITY =
+    'lwcMergeE2ETest::force-app/main/default/lwc/lwcMergeE2ETest';
+
+export const E2E_JS_RELATIVE =
+    'force-app/main/default/lwc/lwcMergeE2ETest/lwcMergeE2ETest.js';
+
+export const E2E_COMPOSED_JS = `import { LightningElement } from 'lwc';
+
+export default class LwcMergeE2ETest extends LightningElement {
+    count = 0;
+    message = 'Welcome';
+
+    handleGreeting() {
+        this.message = 'Hello from Source Org!';
+    }
+
+    handleIncrement() {
+        this.count += 5;
+    }
+
+    handleReset() {
+        this.count = 0;
+        this.message = 'Welcome';
+    }
+}`;
+
+export function e2eJsContentPreview(previewOverrides = {}) {
+    const fileContentPreview = {
+        bundleId: E2E_BUNDLE_IDENTITY,
+        relativePath: E2E_JS_RELATIVE,
+        revision: 3,
+        fileType: 'javascript',
+        changeClassification: 'BOTH_ADDED_DIFFERENTLY',
+        resolutionStatus: 'RESOLVED',
+        base: {
+            availability: 'ABSENT',
+            encoding: null,
+            text: null
+        },
+        source: {
+            availability: 'PRESENT',
+            encoding: 'utf-8',
+            text: "handleGreeting() { this.message = 'Hello from Source Org!'; }"
+        },
+        destination: {
+            availability: 'PRESENT',
+            encoding: 'utf-8',
+            text: "handleGreeting() { this.message = 'Hello User'; }"
+        },
+        proposed: {
+            availability: 'PRESENT',
+            encoding: 'utf-8',
+            text: E2E_COMPOSED_JS
+        },
+        ...previewOverrides
+    };
+
+    return {
+        success: true,
+        lwcMergeSessionId: 'lwc_sess_e2e',
+        revision: 3,
+        sessionEnvelopeProjection: 'CONTENT_READ_BOUNDED',
+        fileContentPreview
+    };
+}
+
+export function e2ePreviewSessionPayload() {
+    return {
+        success: true,
+        lwcMergeSessionId: 'lwc_sess_e2e',
+        revision: 3,
+        previewIdentity: 'preview-e2e',
+        bundles: [
+            {
+                bundleIdentity: E2E_BUNDLE_IDENTITY,
+                metadataName: 'lwcMergeE2ETest',
+                bundleDirectory: 'force-app/main/default/lwc/lwcMergeE2ETest',
+                preview: {
+                    files: [
+                        {
+                            relativePath: E2E_JS_RELATIVE,
+                            bundleRelativePath: 'lwcMergeE2ETest.js',
+                            fileType: 'javascript',
+                            changeClassification: 'BOTH_ADDED_DIFFERENTLY',
+                            resolutionStatus: 'METHOD_MERGE_REQUIRED',
+                            requiresMethodMerge: true,
+                            methodMergePreview: {
+                                baseAbsent: true,
+                                baseAvailability: 'ABSENT',
+                                unresolvedDeclarationCount: 2,
+                                deletionPendingCount: 0,
+                                fullyResolved: false,
+                                declarations: [
+                                    {
+                                        declarationId: 'class:LwcMergeE2ETest:instance:method:handleGreeting',
+                                        name: 'handleGreeting',
+                                        kind: 'METHOD',
+                                        status: 'CONFLICT',
+                                        baseAbsent: true,
+                                        baseAvailability: 'ABSENT',
+                                        baseText: null,
+                                        sourceText:
+                                            "    handleGreeting() {\n        this.message = 'Hello from Source Org!';\n    }",
+                                        destText:
+                                            "    handleGreeting() {\n        this.message = 'Hello User';\n    }",
+                                        selectedText: null,
+                                        included: true
+                                    },
+                                    {
+                                        declarationId:
+                                            'class:LwcMergeE2ETest:instance:method:handleIncrement',
+                                        name: 'handleIncrement',
+                                        kind: 'METHOD',
+                                        status: 'CONFLICT',
+                                        baseAbsent: true,
+                                        baseText: null,
+                                        sourceText:
+                                            '    handleIncrement() {\n        this.count += 1;\n    }',
+                                        destText:
+                                            '    handleIncrement() {\n        this.count += 5;\n    }',
+                                        selectedText: null,
+                                        included: true
+                                    },
+                                    {
+                                        declarationId:
+                                            'class:LwcMergeE2ETest:instance:method:handleReset',
+                                        name: 'handleReset',
+                                        kind: 'METHOD',
+                                        status: 'AUTO_RESOLVED',
+                                        baseAbsent: true,
+                                        baseText: null,
+                                        sourceText:
+                                            "    handleReset() {\n        this.count = 0;\n        this.message = 'Welcome';\n    }",
+                                        destText:
+                                            "    handleReset() {\n        this.count = 0;\n        this.message = 'Welcome';\n    }",
+                                        selectedText:
+                                            "    handleReset() {\n        this.count = 0;\n        this.message = 'Welcome';\n    }",
+                                        included: true
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ],
+        readiness: { readyToSeal: false }
     };
 }

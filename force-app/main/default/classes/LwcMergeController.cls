@@ -62,20 +62,48 @@ public with sharing class LwcMergeController {
         }
     }
 
-    @AuraEnabled
+    /**
+     * Apex-only convenience overload (not exposed to LWC — avoids @AuraEnabled overload ambiguity).
+     */
     public static String getLwcMergeSession(
         Id comparisonId,
         Id deploymentPlanId,
         String lwcMergeSessionId
     ) {
+        return getLwcMergeSession(
+            comparisonId,
+            deploymentPlanId,
+            lwcMergeSessionId,
+            null
+        );
+    }
+
+    @AuraEnabled
+    public static String getLwcMergeSession(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId,
+        String contentRequestJson
+    ) {
         try {
             validatePlanForComparison(comparisonId, deploymentPlanId);
+            Map<String, Object> contentRequest =
+                buildSanitizedContentRequest(contentRequestJson);
+            if (
+                String.isNotBlank(contentRequestJson) &&
+                contentRequest == null
+            ) {
+                return failureJson(
+                    'contentRequest requires bundleId, relativePath, and expectedRevision.'
+                );
+            }
             return invokeSessionRead(
                 comparisonId,
                 deploymentPlanId,
                 lwcMergeSessionId,
                 'read',
-                SHORT_TIMEOUT_MS
+                SHORT_TIMEOUT_MS,
+                contentRequest
             );
         } catch (AuraHandledException e) {
             throw e;
@@ -209,7 +237,8 @@ public with sharing class LwcMergeController {
                 deploymentPlanId,
                 lwcMergeSessionId,
                 'manifest/read',
-                LONG_TIMEOUT_MS
+                LONG_TIMEOUT_MS,
+                null
             );
         } catch (AuraHandledException e) {
             throw e;
@@ -1017,7 +1046,8 @@ public with sharing class LwcMergeController {
         Id deploymentPlanId,
         String lwcMergeSessionId,
         String readSubresource,
-        Integer timeoutMs
+        Integer timeoutMs,
+        Map<String, Object> contentRequest
     ) {
         if (String.isBlank(lwcMergeSessionId)) {
             return failureJson('lwcMergeSessionId is required.');
@@ -1025,6 +1055,9 @@ public with sharing class LwcMergeController {
 
         Map<String, Object> body = new Map<String, Object>();
         attachCorrelationAndCredentials(comparisonId, deploymentPlanId, body);
+        if (contentRequest != null && !contentRequest.isEmpty()) {
+            body.put('contentRequest', contentRequest);
+        }
 
         String encodedSession = EncodingUtil.urlEncode(
             lwcMergeSessionId.trim(),
@@ -1042,6 +1075,40 @@ public with sharing class LwcMergeController {
             timeoutMs,
             false
         );
+    }
+
+    @TestVisible
+    private static Map<String, Object> buildSanitizedContentRequest(
+        String contentRequestJson
+    ) {
+        if (String.isBlank(contentRequestJson)) {
+            return null;
+        }
+        Map<String, Object> parsed = parseRequestObject(contentRequestJson);
+        if (parsed == null || parsed.isEmpty()) {
+            return null;
+        }
+
+        String bundleId = stringValue(parsed.get('bundleId'));
+        if (String.isBlank(bundleId)) {
+            bundleId = bundleIdentityValue(parsed);
+        }
+        String relativePath = stringValue(parsed.get('relativePath'));
+        Integer revision = parseRequiredRevision(parsed.get('expectedRevision'));
+
+        if (
+            String.isBlank(bundleId) ||
+            String.isBlank(relativePath) ||
+            revision == null
+        ) {
+            return null;
+        }
+
+        return new Map<String, Object>{
+            'bundleId' => bundleId,
+            'relativePath' => relativePath,
+            'expectedRevision' => revision
+        };
     }
 
     private static String invokeArtifactRead(

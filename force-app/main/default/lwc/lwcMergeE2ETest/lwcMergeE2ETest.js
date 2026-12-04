@@ -1,19 +1,17 @@
 import { LightningElement } from 'lwc';
 
 export default class LwcMergeE2ETest extends LightningElement {
-    count = 0;
-    message = 'Welcome';
+    message = 'Welcome to LWC Merge Demo';
 
-    handleGreeting() {
-        this.message = 'Hello User';
+    handleDestinationGreeting() {
+        this.message = 'Hi from Destination Org!';
     }
 
-    handleIncrement() {
-        this.count += 5;
+    handleSelectedGreeting() {
+        this.message = 'You have selected Destination!';
     }
 
     handleReset() {
-        this.count = 0;
-        this.message = 'Welcome';
+        this.message = 'Welcome to LWC Merge Demo';
     }
 }
