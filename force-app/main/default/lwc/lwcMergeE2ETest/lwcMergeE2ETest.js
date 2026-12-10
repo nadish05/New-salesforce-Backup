@@ -20,7 +20,6 @@ export default class LwcMergeE2ETest extends LightningElement {
     handleReset() {
         this.message = 'Welcome to LWC Merge Demo';
     }
-
 handleSourceGreeting() {
         this.message = 'Hi from Source Org!';
     }}
