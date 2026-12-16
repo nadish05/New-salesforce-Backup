@@ -20,6 +20,8 @@ public with sharing class ApexMergeController {
             List<Object> classRows = (List<Object>) parseJsonArray(
                 eligibleClassesJson
             );
+            Map<String, String> credentials =
+                loadDestinationOrgCredentials(comparisonId);
             Map<String, Object> payload = new Map<String, Object>{
                 'comparisonId' => String.valueOf(comparisonId),
                 'deploymentPlanId' => String.valueOf(deploymentPlanId),
@@ -27,7 +29,10 @@ public with sharing class ApexMergeController {
                 'sourceBranch' => comparisonCtx.get('sourceBranch'),
                 'destinationBranch' => comparisonCtx.get('destinationBranch'),
                 'classes' => classRows,
-                'eligibleClasses' => classRows
+                'eligibleClasses' => classRows,
+                'refreshToken' => credentials.get('refreshToken'),
+                'instanceUrl' => credentials.get('instanceUrl'),
+                'orgId' => loadDestinationOrgId(comparisonId)
             };
 
             return sendJson(
@@ -123,7 +128,7 @@ public with sharing class ApexMergeController {
     ) {
         try {
             validatePlanForComparison(comparisonId, deploymentPlanId);
-            return invokeSessionSubresource(
+            String raw = invokeSessionSubresource(
                 comparisonId,
                 deploymentPlanId,
                 mergeSessionId,
@@ -132,10 +137,118 @@ public with sharing class ApexMergeController {
                 LONG_TIMEOUT_MS,
                 false
             );
+            return PublicationRecoveryService.enrichMutationResponseWithIntentOutcome(
+                comparisonId,
+                deploymentPlanId,
+                requestJson,
+                raw
+            );
         } catch (AuraHandledException e) {
             throw e;
         } catch (Exception e) {
             return failureJson('Unable to process merge publish request.');
+        }
+    }
+
+    @AuraEnabled
+    public static String readApexMergeSession(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String mergeSessionId,
+        String sessionReadRequestJson
+    ) {
+        try {
+            validatePlanForComparison(comparisonId, deploymentPlanId);
+            if (String.isBlank(mergeSessionId)) {
+                return failureJson('mergeSessionId is required.');
+            }
+            Map<String, Object> extensions =
+                buildSanitizedSessionReadExtensions(sessionReadRequestJson);
+            Map<String, Object> payload = new Map<String, Object>{
+                'comparisonId' => String.valueOf(comparisonId),
+                'deploymentPlanId' => String.valueOf(deploymentPlanId)
+            };
+            Map<String, String> credentials =
+                loadDestinationOrgCredentials(comparisonId);
+            payload.put('refreshToken', credentials.get('refreshToken'));
+            payload.put('instanceUrl', credentials.get('instanceUrl'));
+            payload.put('orgId', loadDestinationOrgId(comparisonId));
+            if (extensions != null && !extensions.isEmpty()) {
+                for (String key : extensions.keySet()) {
+                    payload.put(key, extensions.get(key));
+                }
+            }
+            String encoded = EncodingUtil.urlEncode(
+                mergeSessionId.trim(),
+                'UTF-8'
+            );
+            return sendJson(
+                'POST',
+                System.Label.Backend_Base_URL +
+                    SESSIONS_PATH +
+                    '/' +
+                    encoded +
+                    '/read',
+                payload,
+                LONG_TIMEOUT_MS
+            );
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            return failureJson('Unable to read Apex merge session.');
+        }
+    }
+
+    @AuraEnabled
+    public static String readApexMergeSessionForRecovery(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String mergeSessionId,
+        String recoveryVerificationJson
+    ) {
+        try {
+            validatePlanForComparison(comparisonId, deploymentPlanId);
+            if (String.isBlank(mergeSessionId)) {
+                return failureJson('mergeSessionId is required.');
+            }
+            Map<String, Object> verification =
+                String.isBlank(recoveryVerificationJson)
+                    ? null
+                    : (Map<String, Object>) JSON.deserializeUntyped(
+                          recoveryVerificationJson
+                      );
+            if (verification == null || verification.isEmpty()) {
+                return failureJson('recoveryVerificationJson is invalid.');
+            }
+            Map<String, Object> payload = new Map<String, Object>{
+                'comparisonId' => String.valueOf(comparisonId),
+                'deploymentPlanId' => String.valueOf(deploymentPlanId),
+                'recoveryVerification' => verification
+            };
+            Map<String, String> credentials =
+                loadDestinationOrgCredentials(comparisonId);
+            payload.put('refreshToken', credentials.get('refreshToken'));
+            payload.put('instanceUrl', credentials.get('instanceUrl'));
+            payload.put('orgId', loadDestinationOrgId(comparisonId));
+
+            String encoded = EncodingUtil.urlEncode(
+                mergeSessionId.trim(),
+                'UTF-8'
+            );
+            return sendJson(
+                'POST',
+                System.Label.Backend_Base_URL +
+                    SESSIONS_PATH +
+                    '/' +
+                    encoded +
+                    '/read',
+                payload,
+                LONG_TIMEOUT_MS
+            );
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            return failureJson('Unable to read Apex merge session for recovery.');
         }
     }
 
@@ -148,7 +261,7 @@ public with sharing class ApexMergeController {
     ) {
         try {
             validatePlanForComparison(comparisonId, deploymentPlanId);
-            return invokeSessionSubresource(
+            String raw = invokeSessionSubresource(
                 comparisonId,
                 deploymentPlanId,
                 mergeSessionId,
@@ -156,6 +269,12 @@ public with sharing class ApexMergeController {
                 requestJson,
                 LONG_TIMEOUT_MS,
                 false
+            );
+            return PublicationRecoveryService.enrichMutationResponseWithIntentOutcome(
+                comparisonId,
+                deploymentPlanId,
+                requestJson,
+                raw
             );
         } catch (AuraHandledException e) {
             throw e;
@@ -274,13 +393,29 @@ public with sharing class ApexMergeController {
     }
 
     @TestVisible
+    private static String loadDestinationOrgId(Id comparisonId) {
+        List<Metadata_Comparison__c> rows = [
+            SELECT Destination_Org__r.Org_ID__c
+            FROM Metadata_Comparison__c
+            WHERE Id = :comparisonId
+            LIMIT 1
+        ];
+        if (rows.isEmpty() || String.isBlank(rows[0].Destination_Org__r.Org_ID__c)) {
+            throw new AuraHandledException(
+                'Destination org Id is not available for Apex merge session ownership.'
+            );
+        }
+        return rows[0].Destination_Org__r.Org_ID__c;
+    }
+
     private static Map<String, String> loadDestinationOrgCredentials(
         Id comparisonId
     ) {
         List<Metadata_Comparison__c> rows = [
             SELECT
                 Destination_Org__r.Refresh_Token__c,
-                Destination_Org__r.Instance_URL__c
+                Destination_Org__r.Instance_URL__c,
+                Destination_Org__r.Org_ID__c
             FROM Metadata_Comparison__c
             WHERE Id = :comparisonId
             LIMIT 1
@@ -412,5 +547,45 @@ public with sharing class ApexMergeController {
                 'error' => message
             }
         );
+    }
+
+    @TestVisible
+    private static Map<String, Object> buildSanitizedSessionReadExtensions(
+        String sessionReadRequestJson
+    ) {
+        if (String.isBlank(sessionReadRequestJson)) {
+            return null;
+        }
+        Object parsed = JSON.deserializeUntyped(sessionReadRequestJson);
+        if (!(parsed instanceof Map<String, Object>)) {
+            return null;
+        }
+        Map<String, Object> body = (Map<String, Object>) parsed;
+        if (body.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> extensions = new Map<String, Object>();
+        if (body.containsKey('recoveryVerification')) {
+            extensions.put(
+                'recoveryVerification',
+                body.get('recoveryVerification')
+            );
+        }
+        if (body.containsKey('publishedFileReview')) {
+            extensions.put(
+                'publishedFileReview',
+                body.get('publishedFileReview')
+            );
+        }
+        if (body.containsKey('gitOperationConfirmation')) {
+            extensions.put(
+                'gitOperationConfirmation',
+                body.get('gitOperationConfirmation')
+            );
+        }
+        if (body.containsKey('inspection')) {
+            extensions.put('inspection', body.get('inspection'));
+        }
+        return extensions.isEmpty() ? null : extensions;
     }
 }

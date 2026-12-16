@@ -449,11 +449,10 @@ public with sharing class DeploymentPlanController {
         String reviewJson,
         String status
     ) {
-        return saveSnapshot(
+        return PublicationIntentPersistenceService.persistReviewSnapshotMerged(
             deploymentPlanId,
             reviewJson,
-            status,
-            SnapshotType.REVIEW
+            status
         );
     }
 
@@ -488,6 +487,242 @@ public with sharing class DeploymentPlanController {
     /**
      * Persists sealed Apex merge manifest against the active deployment plan.
      */
+    /**
+     * Durable fail-closed marker before Apex Git revert; survives failed post-revert manifest saves.
+     */
+    @AuraEnabled
+    public static Map<String, Object> persistApexSupersededSafetyMarkerBeforeRevert(
+        Id deploymentPlanId,
+        String mergeSessionId
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'Unable to persist Apex deployment safety marker.'
+        };
+        if (deploymentPlanId == null) {
+            response.put('message', 'deploymentPlanId is required.');
+            return response;
+        }
+        if (String.isBlank(mergeSessionId)) {
+            response.put('message', 'mergeSessionId is required.');
+            return response;
+        }
+
+        List<Deployment_Plan__c> plans = [
+            SELECT Id, Apex_Merge_Manifest_JSON__c
+            FROM Deployment_Plan__c
+            WHERE Id = :deploymentPlanId
+            LIMIT 1
+        ];
+        if (plans.isEmpty()) {
+            response.put('message', 'Deployment Plan was not found.');
+            return response;
+        }
+
+        Map<String, Object> manifest = new Map<String, Object>();
+        String existing = plans[0].Apex_Merge_Manifest_JSON__c;
+        if (String.isNotBlank(existing)) {
+            try {
+                Object parsed = JSON.deserializeUntyped(existing);
+                if (parsed instanceof Map<String, Object>) {
+                    manifest = (Map<String, Object>) parsed;
+                }
+            } catch (Exception e) {
+                manifest = new Map<String, Object>();
+            }
+        }
+
+        Map<String, Object> marker = new Map<String, Object>{
+            'active' => true,
+            'reason' => 'APEX_PUBLICATION_REVERT_PENDING',
+            'markedAt' => Datetime.now().formatGMT(
+                'yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\''
+            ),
+            'historicalMergeSessionId' => mergeSessionId.trim()
+        };
+        manifest.put('deploymentEvidenceSupersededMarker', marker);
+
+        String manifestJson = JSON.serialize(manifest);
+        if (manifestJson.length() > MAX_INLINE_SNAPSHOT_JSON_LENGTH) {
+            response.put(
+                'message',
+                'Apex safety manifest exceeds inline storage limit.'
+            );
+            return response;
+        }
+
+        try {
+            update new Deployment_Plan__c(
+                Id = deploymentPlanId,
+                Apex_Merge_Manifest_JSON__c = manifestJson
+            );
+            response.put('success', true);
+            response.put('message', null);
+            response.put('manifestJson', manifestJson);
+            return response;
+        } catch (Exception e) {
+            response.put('message', e.getMessage());
+            return response;
+        }
+    }
+
+    /**
+     * Authoritative reconciliation: callout (session read) then conditional DML.
+     * Clears pending marker only when recovery read proves no Git revert mutation.
+     */
+    @AuraEnabled
+    public static Map<String, Object> reconcilePendingApexRevertSafetyMarker(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String mergeSessionId,
+        String recoveryVerificationJson
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'markerRetained' => true,
+            'message' => 'Unable to reconcile pending revert safety marker.'
+        };
+        if (comparisonId == null || deploymentPlanId == null) {
+            response.put('message', 'comparisonId and deploymentPlanId are required.');
+            return response;
+        }
+        if (String.isBlank(mergeSessionId)) {
+            response.put('message', 'mergeSessionId is required.');
+            return response;
+        }
+        try {
+            String raw = ApexMergeController.readApexMergeSessionForRecovery(
+                comparisonId,
+                deploymentPlanId,
+                mergeSessionId,
+                recoveryVerificationJson
+            );
+            Map<String, Object> assessment =
+                PublicationRecoveryService.assessRevertMarkerFromAuthoritativeSessionRead(
+                    raw
+                );
+            if (assessment.get('confirmedRevert') == true) {
+                response.put('success', true);
+                response.put('confirmedRevert', true);
+                response.put('markerRetained', true);
+                response.put('message', null);
+                return response;
+            }
+            if (assessment.get('provenNoRevertMutation') != true) {
+                response.put('code', 'INSUFFICIENT_EVIDENCE');
+                response.put(
+                    'message',
+                    'Authoritative recovery did not prove revert was not attempted.'
+                );
+                return response;
+            }
+            return applyPendingApexRevertSafetyMarkerClearance(
+                deploymentPlanId,
+                mergeSessionId,
+                'AUTHORITATIVE_NO_MUTATION_PROVEN'
+            );
+        } catch (Exception e) {
+            response.put('code', 'RECONCILIATION_ERROR');
+            response.put('message', e.getMessage());
+            response.put('markerRetained', true);
+            return response;
+        }
+    }
+
+    /**
+     * Direct client rollback without authoritative read is not permitted.
+     */
+    @AuraEnabled
+    public static Map<String, Object> rollbackApexRevertSafetyMarkerPending(
+        Id deploymentPlanId,
+        String mergeSessionId
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'markerRetained' => true,
+            'code' => 'AUTHORITATIVE_READ_REQUIRED',
+            'message' =>
+                'Pending revert marker requires authoritative session recovery before clearance.'
+        };
+        return response;
+    }
+
+    @TestVisible
+    private static Map<String, Object> applyPendingApexRevertSafetyMarkerClearance(
+        Id deploymentPlanId,
+        String mergeSessionId,
+        String clearReason
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'markerRetained' => true,
+            'message' => 'Unable to clear Apex revert safety marker.'
+        };
+        if (deploymentPlanId == null || String.isBlank(mergeSessionId)) {
+            response.put('message', 'deploymentPlanId and mergeSessionId are required.');
+            return response;
+        }
+        List<Deployment_Plan__c> plans = [
+            SELECT Id, Apex_Merge_Manifest_JSON__c
+            FROM Deployment_Plan__c
+            WHERE Id = :deploymentPlanId
+            LIMIT 1
+        ];
+        if (plans.isEmpty()) {
+            response.put('message', 'Deployment Plan was not found.');
+            return response;
+        }
+        if (String.isBlank(plans[0].Apex_Merge_Manifest_JSON__c)) {
+            response.put('success', true);
+            response.put('markerRetained', false);
+            response.put('markerCleared', true);
+            return response;
+        }
+        try {
+            Map<String, Object> manifest = (Map<String, Object>) JSON.deserializeUntyped(
+                plans[0].Apex_Merge_Manifest_JSON__c
+            );
+            Object markerRaw = manifest.get('deploymentEvidenceSupersededMarker');
+            if (!(markerRaw instanceof Map<String, Object>)) {
+                response.put('success', true);
+                response.put('markerRetained', false);
+                response.put('markerCleared', false);
+                return response;
+            }
+            Map<String, Object> marker = (Map<String, Object>) markerRaw;
+            if (
+                marker.get('active') != true ||
+                !'APEX_PUBLICATION_REVERT_PENDING'.equals(
+                    String.valueOf(marker.get('reason'))
+                )
+            ) {
+                response.put('success', true);
+                response.put('markerRetained', false);
+                response.put('markerCleared', false);
+                return response;
+            }
+            marker.put('active', false);
+            marker.put(
+                'clearedAt',
+                Datetime.now().formatGMT('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'')
+            );
+            marker.put('clearReason', clearReason);
+            manifest.put('deploymentEvidenceSupersededMarker', marker);
+            update new Deployment_Plan__c(
+                Id = deploymentPlanId,
+                Apex_Merge_Manifest_JSON__c = JSON.serialize(manifest)
+            );
+            response.put('success', true);
+            response.put('markerRetained', false);
+            response.put('markerCleared', true);
+            response.put('message', null);
+            return response;
+        } catch (Exception e) {
+            response.put('message', e.getMessage());
+            return response;
+        }
+    }
+
     @AuraEnabled
     public static Map<String, Object> saveLatestApexMergeManifest(
         Id deploymentPlanId,
@@ -571,6 +806,128 @@ public with sharing class DeploymentPlanController {
             return response;
         }
 
+        Map<String, Object> reads = fetchLwcManifestBackendReadsForPersist(
+            comparisonId,
+            deploymentPlanId,
+            lwcMergeSessionId
+        );
+        if (reads.get('success') != true) {
+            response.put('message', reads.get('message'));
+            if (reads.containsKey('code')) {
+                response.put('code', reads.get('code'));
+            }
+            return response;
+        }
+
+        return persistLwcMergeManifestFromBackendReads(
+            comparisonId,
+            deploymentPlanId,
+            lwcMergeSessionId.trim(),
+            (String) reads.get('manifestReadJson'),
+            (String) reads.get('sessionReadJson')
+        );
+    }
+
+    /**
+     * Persists the authoritative LWC manifest then reconciles the durable publication intent
+     * in one server-side action (callouts complete before reconciliation DML).
+     */
+    @AuraEnabled
+    public static Map<String, Object> saveLwcMergeManifestAndReconcileIntent(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId,
+        String correlationJson
+    ) {
+        Map<String, Object> manifestResult = saveLwcMergeManifest(
+            comparisonId,
+            deploymentPlanId,
+            lwcMergeSessionId
+        );
+        manifestResult.put('publicationIntentReconciliation', null);
+        if (manifestResult.get('success') != true) {
+            return manifestResult;
+        }
+        if (String.isBlank(correlationJson)) {
+            return manifestResult;
+        }
+        Map<String, Object> correlation = parseBackendJsonPayload(correlationJson);
+        String operationType = correlation == null
+            ? null
+            : String.valueOf(correlation.get('operationType'));
+        Map<String, Object> reconcileResult;
+        if (
+            'REVERT'.equalsIgnoreCase(String.valueOf(operationType).trim())
+        ) {
+            reconcileResult = PublicationRecoveryService.reconcileLwcRevertIntent(
+                correlationJson
+            );
+        } else {
+            reconcileResult =
+                PublicationRecoveryService.reconcileLwcPublicationIntent(
+                    correlationJson
+                );
+        }
+        manifestResult.put('publicationIntentReconciliation', reconcileResult);
+        if (reconcileResult == null || reconcileResult.get('success') != true) {
+            manifestResult.put('success', false);
+            if (reconcileResult != null) {
+                if (reconcileResult.containsKey('code')) {
+                    manifestResult.put('code', reconcileResult.get('code'));
+                }
+                manifestResult.put(
+                    'message',
+                    reconcileResult.containsKey('message') &&
+                        reconcileResult.get('message') != null
+                        ? reconcileResult.get('message')
+                        : 'Publication intent could not be reconciled after manifest persistence.'
+                );
+            } else {
+                manifestResult.put(
+                    'message',
+                    'Publication intent could not be reconciled after manifest persistence.'
+                );
+            }
+        }
+        return manifestResult;
+    }
+
+    /**
+     * Backend manifest + session reads only (no DML). Used when intent persistence
+     * must not precede callouts in the same transaction.
+     */
+    @TestVisible
+    public static Map<String, Object> fetchLwcManifestBackendReadsForPersist(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'Unable to retrieve authoritative LWC merge state.',
+            'gitMutationPerformed' => false
+        };
+
+        if (comparisonId == null) {
+            response.put('message', 'comparisonId is required.');
+            return response;
+        }
+        if (deploymentPlanId == null) {
+            response.put('message', 'deploymentPlanId is required.');
+            return response;
+        }
+        if (String.isBlank(lwcMergeSessionId)) {
+            response.put('message', 'lwcMergeSessionId is required.');
+            return response;
+        }
+
+        try {
+            validateDeploymentPlanForComparison(comparisonId, deploymentPlanId);
+        } catch (AuraHandledException e) {
+            response.put('message', e.getMessage());
+            return response;
+        }
+
         String manifestReadJson;
         String sessionReadJson;
         try {
@@ -595,10 +952,31 @@ public with sharing class DeploymentPlanController {
             return response;
         }
 
+        response.put('success', true);
+        response.put('message', null);
+        response.put('manifestReadJson', manifestReadJson);
+        response.put('sessionReadJson', sessionReadJson);
+        return response;
+    }
+
+    @TestVisible
+    public static Map<String, Object> persistLwcMergeManifestFromBackendReads(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId,
+        String manifestReadJson,
+        String sessionReadJson
+    ) {
+        Map<String, Object> response = new Map<String, Object>{
+            'success' => false,
+            'message' => 'Unable to save LWC merge manifest.',
+            'gitMutationPerformed' => false
+        };
+
         ManifestPersistBuildResult built = buildLwcManifestEnvelopeFromBackend(
             comparisonId,
             deploymentPlanId,
-            lwcMergeSessionId.trim(),
+            lwcMergeSessionId,
             manifestReadJson,
             sessionReadJson
         );
@@ -749,6 +1127,22 @@ public with sharing class DeploymentPlanController {
                 : new Map<String, Object>()
         );
 
+        Map<String, Object> gitWorkspaceStatus = null;
+        if (sessionPayload.get('gitWorkspaceStatus') instanceof Map<String, Object>) {
+            gitWorkspaceStatus = stripSensitiveJsonFields(
+                (Map<String, Object>) sessionPayload.get('gitWorkspaceStatus')
+            );
+        }
+        String preparedSourceCommitSha = resolvePreparedSourceFromSessionPayload(
+            sessionPayload,
+            publicationEvidence,
+            gitWorkspaceStatus
+        );
+        Boolean simplifiedHandoff =
+            gitWorkspaceStatus != null &&
+            gitWorkspaceStatus.get('remoteVerificationSucceeded') == true &&
+            gitWorkspaceStatus.get('historicalResponseOnly') != true;
+
         Map<String, Object> envelope = new Map<String, Object>{
             'schemaVersion' => LWC_MANIFEST_PERSISTENCE_SCHEMA_VERSION,
             'persistedAt' => Datetime.now().formatGmt(
@@ -760,7 +1154,10 @@ public with sharing class DeploymentPlanController {
             'lwcManifestId' => manifestValidation.lwcManifestId,
             'sealedManifest' => sealedManifest,
             'publicationEvidence' => publicationEvidence,
-            'authoritativeBackendRead' => true
+            'authoritativeBackendRead' => true,
+            'gitWorkspaceStatus' => gitWorkspaceStatus,
+            'preparedSourceCommitSha' => preparedSourceCommitSha,
+            'simplifiedGitWorkspaceHandoff' => simplifiedHandoff
         };
 
         String envelopeJson = JSON.serialize(envelope);
@@ -778,6 +1175,44 @@ public with sharing class DeploymentPlanController {
         result.success = true;
         result.envelopeJson = (String) envelopeValidation.get('sanitizedJson');
         return result;
+    }
+
+    @TestVisible
+    private static String resolvePreparedSourceFromSessionPayload(
+        Map<String, Object> sessionPayload,
+        Map<String, Object> publicationEvidence,
+        Map<String, Object> gitWorkspaceStatus
+    ) {
+        List<String> candidates = new List<String>();
+        if (gitWorkspaceStatus != null) {
+            candidates.add(stringValue(gitWorkspaceStatus.get('publishedCommitSha')));
+            candidates.add(stringValue(gitWorkspaceStatus.get('observedRemoteHeadSha')));
+        }
+        if (publicationEvidence != null) {
+            String publishState = stringValue(publicationEvidence.get('publishState'));
+            if (publishState == 'NO_CHANGES') {
+                candidates.add(
+                    stringValue(publicationEvidence.get('observedRemoteHeadSha'))
+                );
+            } else {
+                candidates.add(
+                    stringValue(publicationEvidence.get('publishedCommitSha'))
+                );
+            }
+        }
+        candidates.add(stringValue(sessionPayload.get('preparedSourceCommitSha')));
+        for (String candidate : candidates) {
+            if (isValidGitCommitSha40(candidate)) {
+                return candidate.toLowerCase();
+            }
+        }
+        return null;
+    }
+
+    @TestVisible
+    private static Boolean isValidGitCommitSha40(String value) {
+        String normalized = String.valueOf(value == null ? '' : value).trim();
+        return normalized.length() == 40 && normalized.replaceAll('[^a-fA-F0-9]', '').length() == 40;
     }
 
     private class ManifestStructureValidation {

@@ -290,7 +290,15 @@ private class DeploymentPlanControllerTest {
         Test.stopTest();
 
         System.assertEquals(true, saveResult.get('success'));
-        System.assertEquals(reviewJson, state.latestReviewJson);
+        Map<String, Object> storedReview = (Map<String, Object>) JSON.deserializeUntyped(
+            state.latestReviewJson
+        );
+        System.assertEquals(true, storedReview.get('success'));
+        List<Object> reviewItems = (List<Object>) storedReview.get('deploymentReview');
+        System.assertEquals(1, reviewItems.size());
+        Map<String, Object> firstItem = (Map<String, Object>) reviewItems[0];
+        System.assertEquals('Foo', firstItem.get('metadataName'));
+        System.assertEquals('Ready', firstItem.get('status'));
         System.assertEquals('Ready', state.latestReviewStatus);
         System.assertNotEquals(null, state.latestReviewCompletedAt);
         System.assertEquals(null, state.latestSourceValidationJson);
@@ -1305,6 +1313,1207 @@ private class DeploymentPlanControllerTest {
         System.assertEquals(
             'Validated',
             statusByPath.get(excluded.File_Path__c)
+        );
+    }
+
+    @IsTest
+    static void testSaveDeploymentValidationSnapshotStructured() {
+        Connected_Org__c sourceOrg = createOrg('DV1');
+        Connected_Org__c destOrg = createOrg('DV2');
+        Metadata_Comparison__c comparison =
+            createComparison(sourceOrg, destOrg, 'Cmp Deploy Val');
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-DeployVal'
+        );
+        String payload = JSON.serialize(
+            new Map<String, Object>{
+                'success' => true,
+                'validationId' => 'val-1',
+                'canDeploy' => true
+            }
+        );
+        Test.startTest();
+        Map<String, Object> saved =
+            DeploymentPlanController.saveLatestDeploymentValidationSnapshot(
+                plan.Id,
+                payload,
+                'COMPLETED'
+            );
+        DeploymentPlanController.DeploymentPlanState state =
+            DeploymentPlanController.getLatestDeploymentPlanState(
+                comparison.Id
+            );
+        Test.stopTest();
+        System.assertEquals(true, saved.get('success'));
+        Map<String, Object> stored = (Map<String, Object>) JSON.deserializeUntyped(
+            state.latestDeploymentValidationJson
+        );
+        System.assertEquals('val-1', stored.get('validationId'));
+        System.assertEquals(true, stored.get('canDeploy'));
+        System.assertEquals('COMPLETED', state.latestDeploymentValidationStatus);
+    }
+
+    @IsTest
+    static void testAnalyzeDependencies_marksApexWithoutTestClassBlocked() {
+        Connected_Org__c sourceOrg = createOrg('AD1');
+        Connected_Org__c destOrg = createOrg('AD2');
+        Metadata_Comparison__c comparison =
+            createComparison(sourceOrg, destOrg, 'Cmp Deps');
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Deps'
+        );
+        Comparison_Result__c result = createComparisonResult(
+            comparison.Id,
+            'NoTestCompanion.cls',
+            'classes/NoTestCompanion.cls',
+            'ApexClass',
+            true
+        );
+        createDeploymentItem(
+            plan.Id,
+            result.Id,
+            'NoTestCompanion.cls',
+            'classes/NoTestCompanion.cls',
+            'ApexClass',
+            'Validated'
+        );
+
+        Test.startTest();
+        DeploymentPlanController.analyzeDependencies(plan.Id);
+        Test.stopTest();
+
+        Deployment_Item__c item = [
+            SELECT Validation_Status__c, Validation_Result__c
+            FROM Deployment_Item__c
+            WHERE Deployment_Plan__c = :plan.Id
+            LIMIT 1
+        ];
+        System.assertEquals('Blocked', item.Validation_Status__c);
+        System.assert(item.Validation_Result__c.contains('No Test Class'));
+    }
+
+    @IsTest
+    static void testValidateDeploymentPlan_marksItemsReady() {
+        Connected_Org__c sourceOrg = createOrg('VD1');
+        Connected_Org__c destOrg = createOrg('VD2');
+        Metadata_Comparison__c comparison =
+            createComparison(sourceOrg, destOrg, 'Cmp Validate');
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Validate'
+        );
+        Comparison_Result__c result = createComparisonResult(
+            comparison.Id,
+            'Foo.cls',
+            'classes/Foo.cls',
+            'ApexClass',
+            true
+        );
+        createDeploymentItem(
+            plan.Id,
+            result.Id,
+            'Foo.cls',
+            'classes/Foo.cls',
+            'ApexClass',
+            'Pending'
+        );
+
+        Test.startTest();
+        DeploymentPlanController.validateDeploymentPlan(plan.Id);
+        Test.stopTest();
+
+        Deployment_Item__c item = [
+            SELECT Validation_Status__c, Validation_Result__c
+            FROM Deployment_Item__c
+            WHERE Deployment_Plan__c = :plan.Id
+            LIMIT 1
+        ];
+        System.assertEquals('Ready', item.Validation_Status__c);
+        System.assertEquals('Test', item.Validation_Result__c);
+    }
+
+    @IsTest
+    static void testSaveLatestApexMergeManifest_persistsInline() {
+        Connected_Org__c sourceOrg = createOrg('AX1');
+        Connected_Org__c destOrg = createOrg('AX2');
+        Metadata_Comparison__c comparison =
+            createComparison(sourceOrg, destOrg, 'Cmp Apex Man');
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-ApexMan'
+        );
+        String manifest = JSON.serialize(
+            new Map<String, Object>{
+                'schemaVersion' => 1,
+                'mergeManifestId' => 'man-1'
+            }
+        );
+        Test.startTest();
+        Map<String, Object> saved =
+            DeploymentPlanController.saveLatestApexMergeManifest(plan.Id, manifest);
+        DeploymentPlanController.DeploymentPlanState state =
+            DeploymentPlanController.getLatestDeploymentPlanState(comparison.Id);
+        Test.stopTest();
+        System.assertEquals(true, saved.get('success'));
+        System.assert(state.latestApexMergeManifestJson.contains('man-1'));
+    }
+
+    // --- LWC manifest + publication reconcile (Phase 8.3.7 coverage) ---
+
+    private static final String LWC_SESSION_ID = 'lwc_sess_dpc_reconcile_1';
+    private static final String LWC_MANIFEST_ID = 'lwc_manifest_dpc_1';
+    private static final String LWC_INTEGRITY = 'cafebabe'.repeat(8);
+
+    private class LwcManifestPersistReadMock implements HttpCalloutMock {
+        String manifestBody;
+        String sessionBody;
+        Integer manifestStatus;
+        Integer sessionStatus;
+
+        LwcManifestPersistReadMock(
+            String manifestBody,
+            String sessionBody,
+            Integer manifestStatus,
+            Integer sessionStatus
+        ) {
+            this.manifestBody = manifestBody;
+            this.sessionBody = sessionBody;
+            this.manifestStatus = manifestStatus == null ? 200 : manifestStatus;
+            this.sessionStatus = sessionStatus == null ? 200 : sessionStatus;
+        }
+
+        public HTTPResponse respond(HTTPRequest req) {
+            HttpResponse res = new HttpResponse();
+            res.setHeader('Content-Type', 'application/json');
+            String endpoint = req.getEndpoint() == null ? '' : req.getEndpoint();
+            if (endpoint.contains('/manifest/read')) {
+                res.setStatusCode(manifestStatus);
+                res.setBody(manifestBody);
+            } else {
+                res.setStatusCode(sessionStatus);
+                res.setBody(sessionBody);
+            }
+            res.setStatus(
+                res.getStatusCode() >= 200 && res.getStatusCode() < 300
+                    ? 'OK'
+                    : 'Error'
+            );
+            return res;
+        }
+    }
+
+    private static Map<String, Object> lwcSealedManifestForTest(
+        Id comparisonId,
+        Id deploymentPlanId
+    ) {
+        return new Map<String, Object>{
+            'schemaVersion' => 1,
+            'lwcManifestId' => LWC_MANIFEST_ID,
+            'lwcMergeSessionId' => LWC_SESSION_ID,
+            'sealedRevision' => 2,
+            'previewIdentity' => 'preview-dpc',
+            'repository' => new Map<String, Object>{
+                'repoUrl' => 'https://github.com/example/repo',
+                'sourceBranch' => 'main',
+                'destinationBranch' => 'feature/lwc'
+            },
+            'gitPins' => new Map<String, Object>{
+                'sourceHeadSha' => 'sha_src',
+                'destinationHeadSha' => 'sha_dst'
+            },
+            'comparisonId' => String.valueOf(comparisonId),
+            'deploymentPlanId' => String.valueOf(deploymentPlanId),
+            'bundles' => new List<Object>{
+                new Map<String, Object>{
+                    'metadataName' => 'customerDashboard',
+                    'bundleDirectory' =>
+                        'force-app/main/default/lwc/customerDashboard',
+                    'bundleIdentity' =>
+                        'customerDashboard::force-app/main/default/lwc/customerDashboard',
+                    'files' => new List<Object>()
+                }
+            },
+            'sealedAt' => '2026-01-01T00:00:00.000Z',
+            'integrityDigest' => LWC_INTEGRITY
+        };
+    }
+
+    private static String lwcManifestReadJson(
+        Id comparisonId,
+        Id deploymentPlanId
+    ) {
+        return JSON.serialize(
+            new Map<String, Object>{
+                'success' => true,
+                'lwcMergeSessionId' => LWC_SESSION_ID,
+                'manifest' => lwcSealedManifestForTest(
+                    comparisonId,
+                    deploymentPlanId
+                )
+            }
+        );
+    }
+
+    private static String lwcSessionReadJson(Map<String, Object> publication) {
+        return JSON.serialize(
+            new Map<String, Object>{
+                'success' => true,
+                'lwcMergeSessionId' => LWC_SESSION_ID,
+                'status' => 'SEALED',
+                'publication' => publication
+            }
+        );
+    }
+
+    private static void installLwcManifestReadMock(
+        Id comparisonId,
+        Id deploymentPlanId,
+        Integer manifestStatus,
+        Integer sessionStatus
+    ) {
+        Map<String, Object> publication = new Map<String, Object>{
+            'publishState' => 'PUBLISHED',
+            'revertState' => 'NOT_REVERTED'
+        };
+        Test.setMock(
+            HttpCalloutMock.class,
+            new LwcManifestPersistReadMock(
+                lwcManifestReadJson(comparisonId, deploymentPlanId),
+                lwcSessionReadJson(publication),
+                manifestStatus,
+                sessionStatus
+            )
+        );
+    }
+
+    private static String seedLwcIntentInProgressForPlan(
+        Id comparisonId,
+        Id planId,
+        Id destOrgId,
+        String sessionId,
+        String operationType
+    ) {
+        Map<String, Object> created =
+            PublicationIntentPersistenceService.createPublicationIntent(
+                JSON.serialize(
+                    new Map<String, Object>{
+                        'comparisonId' => comparisonId,
+                        'deploymentPlanId' => planId,
+                        'destinationOrgId' => destOrgId,
+                        'mergeKind' => 'LWC',
+                        'operationType' => operationType,
+                        'mergeSessionId' => sessionId,
+                        'repoUrl' => 'https://github.com/x/y',
+                        'sourceBranch' => 'a',
+                        'destinationBranch' => 'main',
+                        'expectedSessionRevision' => 1
+                    }
+                )
+            );
+        System.assertEquals(true, created.get('success'), String.valueOf(created));
+        String intentId = (String) created.get('intentId');
+        Integer intentVersion = (Integer) created.get('intentVersion');
+        Map<String, Object> progressed =
+            PublicationIntentPersistenceService.applyPublicationIntentProgress(
+                JSON.serialize(
+                    new Map<String, Object>{
+                        'comparisonId' => comparisonId,
+                        'deploymentPlanId' => planId,
+                        'intentId' => intentId,
+                        'intentVersion' => intentVersion,
+                        'mergeKind' => 'LWC',
+                        'operationType' => operationType,
+                        'mergeSessionId' => sessionId,
+                        'intentState' => 'BACKEND_IN_PROGRESS',
+                        'backendOperationId' => 'op-lwc-dpc-1',
+                        'operationAttempt' => 1
+                    }
+                )
+            );
+        System.assertEquals(true, progressed.get('success'), String.valueOf(progressed));
+        return intentId;
+    }
+
+    private static Map<String, Object> buildLwcCorrelation(
+        Id comparisonId,
+        Id planId,
+        String intentId
+    ) {
+        Map<String, Object> built =
+            PublicationIntentPersistenceService.buildCorrelationForIntent(
+                comparisonId,
+                planId,
+                intentId
+            );
+        System.assertEquals(true, built.get('success'), String.valueOf(built));
+        return (Map<String, Object>) built.get('correlation');
+    }
+
+    private static void advanceLwcIntentToPublicationConfirmed(
+        Map<String, Object> correlation
+    ) {
+        Map<String, Object> confirmed =
+            PublicationIntentPersistenceService.applyAuthoritativeIntentState(
+                correlation,
+                new Map<String, Object>{
+                    'backendOperationId' => 'op-lwc-dpc-1',
+                    'outcomeClassification' => 'CONFIRMED_PUBLICATION'
+                },
+                PublicationIntentPersistenceService.STATE_PUBLICATION_CONFIRMED
+            );
+        System.assertEquals(true, confirmed.get('success'), String.valueOf(confirmed));
+    }
+
+    private static void advanceLwcIntentToRevertConfirmed(
+        Map<String, Object> correlation
+    ) {
+        Map<String, Object> confirmed =
+            PublicationIntentPersistenceService.applyAuthoritativeIntentState(
+                correlation,
+                new Map<String, Object>{
+                    'backendOperationId' => 'op-lwc-dpc-1',
+                    'outcomeClassification' => 'CONFIRMED_REVERT'
+                },
+                PublicationIntentPersistenceService.STATE_REVERT_CONFIRMED
+            );
+        System.assertEquals(true, confirmed.get('success'), String.valueOf(confirmed));
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_publishSuccess() {
+        Connected_Org__c sourceOrg = createOrg('LWC1');
+        Connected_Org__c destOrg = createOrg('LWC2');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-Reconcile'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-Reconcile'
+        );
+        String intentId = seedLwcIntentInProgressForPlan(
+            comparison.Id,
+            plan.Id,
+            destOrg.Id,
+            LWC_SESSION_ID,
+            'PUBLISH'
+        );
+        Map<String, Object> correlation = buildLwcCorrelation(
+            comparison.Id,
+            plan.Id,
+            intentId
+        );
+        advanceLwcIntentToPublicationConfirmed(correlation);
+        correlation = buildLwcCorrelation(comparison.Id, plan.Id, intentId);
+        correlation.put('operationType', 'PUBLISH');
+
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                JSON.serialize(correlation)
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, result.get('success'), String.valueOf(result));
+        System.assertEquals(false, result.get('gitMutationPerformed'));
+        Map<String, Object> reconciliation = (Map<String, Object>) result.get(
+            'publicationIntentReconciliation'
+        );
+        System.assertNotEquals(null, reconciliation);
+        System.assertEquals(true, reconciliation.get('success'));
+        System.assertEquals(
+            PublicationIntentPersistenceService.STATE_FULLY_RECONCILED,
+            reconciliation.get('intentState')
+        );
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_blankCorrelationSkipsReconcile() {
+        Connected_Org__c sourceOrg = createOrg('LWC3');
+        Connected_Org__c destOrg = createOrg('LWC4');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-BlankCorr'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-BlankCorr'
+        );
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                null
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, result.get('success'));
+        System.assertEquals(null, result.get('publicationIntentReconciliation'));
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_manifestPersistFailsEarly() {
+        Connected_Org__c sourceOrg = createOrg('LWC5');
+        Connected_Org__c destOrg = createOrg('LWC6');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-ManifestFail'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-ManifestFail'
+        );
+        Map<String, Object> publication = new Map<String, Object>{
+            'publishState' => 'NOT_PUBLISHED',
+            'revertState' => 'NOT_REVERTED'
+        };
+        Test.setMock(
+            HttpCalloutMock.class,
+            new LwcManifestPersistReadMock(
+                '{"success":false,"code":"LWC_INVALID_REQUEST","error":"Manifest read failed."}',
+                lwcSessionReadJson(publication),
+                400,
+                200
+            )
+        );
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                null
+            );
+        Test.stopTest();
+
+        System.assertNotEquals(true, result.get('success'), String.valueOf(result));
+        System.assertEquals(
+            'LWC_INVALID_REQUEST',
+            String.valueOf(result.get('code'))
+        );
+        System.assertEquals(null, result.get('publicationIntentReconciliation'));
+        Deployment_Plan__c stored = [
+            SELECT LWC_Merge_Manifest_JSON__c
+            FROM Deployment_Plan__c
+            WHERE Id = :plan.Id
+        ];
+        System.assertEquals(null, stored.LWC_Merge_Manifest_JSON__c);
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_reconcileFailureAfterPersist() {
+        Connected_Org__c sourceOrg = createOrg('LWC7');
+        Connected_Org__c destOrg = createOrg('LWC8');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-ReconcileFail'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-ReconcileFail'
+        );
+        String intentId = seedLwcIntentInProgressForPlan(
+            comparison.Id,
+            plan.Id,
+            destOrg.Id,
+            LWC_SESSION_ID,
+            'PUBLISH'
+        );
+        Map<String, Object> correlation = buildLwcCorrelation(
+            comparison.Id,
+            plan.Id,
+            intentId
+        );
+        correlation.put('operationType', 'PUBLISH');
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                JSON.serialize(correlation)
+            );
+        Test.stopTest();
+
+        System.assertEquals(false, result.get('success'), String.valueOf(result));
+        System.assertEquals(
+            'MISSING_TRUSTED_PUBLICATION_EVIDENCE',
+            result.get('code')
+        );
+        Map<String, Object> reconciliation = (Map<String, Object>) result.get(
+            'publicationIntentReconciliation'
+        );
+        System.assertEquals(false, reconciliation.get('success'));
+        DeploymentPlanController.DeploymentPlanState state =
+            DeploymentPlanController.getLatestDeploymentPlanState(comparison.Id);
+        System.assertNotEquals(null, state.latestLwcMergeManifestJson);
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_identityMismatch() {
+        Connected_Org__c sourceOrg = createOrg('LWC9');
+        Connected_Org__c destOrg = createOrg('LWC10');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-Identity'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-Identity'
+        );
+        String intentId = seedLwcIntentInProgressForPlan(
+            comparison.Id,
+            plan.Id,
+            destOrg.Id,
+            LWC_SESSION_ID,
+            'PUBLISH'
+        );
+        Map<String, Object> correlation = buildLwcCorrelation(
+            comparison.Id,
+            plan.Id,
+            intentId
+        );
+        advanceLwcIntentToPublicationConfirmed(correlation);
+        correlation = buildLwcCorrelation(comparison.Id, plan.Id, intentId);
+        correlation.put('operationType', 'PUBLISH');
+        correlation.put('mergeSessionId', 'wrong-session-id');
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                JSON.serialize(correlation)
+            );
+        Test.stopTest();
+
+        System.assertEquals(false, result.get('success'));
+        System.assertEquals('IDENTITY_MISMATCH', result.get('code'));
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_idempotentAlreadyReconciled() {
+        Connected_Org__c sourceOrg = createOrg('LWC11');
+        Connected_Org__c destOrg = createOrg('LWC12');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-Idempotent'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-Idempotent'
+        );
+        String intentId = seedLwcIntentInProgressForPlan(
+            comparison.Id,
+            plan.Id,
+            destOrg.Id,
+            LWC_SESSION_ID,
+            'PUBLISH'
+        );
+        Map<String, Object> correlation = buildLwcCorrelation(
+            comparison.Id,
+            plan.Id,
+            intentId
+        );
+        advanceLwcIntentToPublicationConfirmed(correlation);
+        correlation = buildLwcCorrelation(comparison.Id, plan.Id, intentId);
+        correlation.put('operationType', 'PUBLISH');
+        String staleCorrelationJson = JSON.serialize(correlation);
+
+        update new Deployment_Plan__c(
+            Id = plan.Id,
+            LWC_Merge_Manifest_JSON__c = '{"schemaVersion":1,"evidence":"pre-reconciled"}'
+        );
+        Map<String, Object> authoritativeCorrelation = buildLwcCorrelation(
+            comparison.Id,
+            plan.Id,
+            intentId
+        );
+        Map<String, Object> initialReconcile =
+            PublicationRecoveryService.reconcileLwcPublicationIntent(
+                JSON.serialize(authoritativeCorrelation)
+            );
+        System.assertEquals(
+            true,
+            initialReconcile.get('success'),
+            String.valueOf(initialReconcile)
+        );
+        System.assertEquals(
+            PublicationIntentPersistenceService.STATE_FULLY_RECONCILED,
+            initialReconcile.get('intentState')
+        );
+        Integer authoritativeIntentVersion = (Integer) initialReconcile.get(
+            'intentVersion'
+        );
+        System.assertNotEquals(null, authoritativeIntentVersion);
+
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> combined =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                staleCorrelationJson
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, combined.get('success'), String.valueOf(combined));
+        System.assertEquals(false, combined.get('gitMutationPerformed'));
+        Map<String, Object> reconciliation = (Map<String, Object>) combined.get(
+            'publicationIntentReconciliation'
+        );
+        System.assertNotEquals(null, reconciliation, String.valueOf(combined));
+        System.assertEquals(true, reconciliation.get('success'));
+        System.assertEquals('ALREADY_RECONCILED', reconciliation.get('code'));
+        System.assertEquals(true, reconciliation.get('idempotent'));
+        System.assertEquals(
+            PublicationIntentPersistenceService.STATE_FULLY_RECONCILED,
+            reconciliation.get('intentState')
+        );
+        System.assertEquals(
+            authoritativeIntentVersion,
+            reconciliation.get('intentVersion'),
+            'Idempotent reconciliation must not advance intent version.'
+        );
+
+        Map<String, Object> duplicateReconcile =
+            PublicationRecoveryService.reconcileLwcPublicationIntent(
+                staleCorrelationJson
+            );
+        System.assertEquals(true, duplicateReconcile.get('success'));
+        System.assertEquals('ALREADY_RECONCILED', duplicateReconcile.get('code'));
+        System.assertEquals(
+            authoritativeIntentVersion,
+            duplicateReconcile.get('intentVersion')
+        );
+    }
+
+    @IsTest
+    static void saveLwcMergeManifestAndReconcileIntent_revertUsesRevertReconcile() {
+        Connected_Org__c sourceOrg = createOrg('LWC13');
+        Connected_Org__c destOrg = createOrg('LWC14');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-Revert'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-Revert'
+        );
+        String intentId = seedLwcIntentInProgressForPlan(
+            comparison.Id,
+            plan.Id,
+            destOrg.Id,
+            LWC_SESSION_ID,
+            'REVERT'
+        );
+        Map<String, Object> correlation = buildLwcCorrelation(
+            comparison.Id,
+            plan.Id,
+            intentId
+        );
+        advanceLwcIntentToRevertConfirmed(correlation);
+        correlation = buildLwcCorrelation(comparison.Id, plan.Id, intentId);
+        correlation.put('operationType', 'REVERT');
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.saveLwcMergeManifestAndReconcileIntent(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                JSON.serialize(correlation)
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, result.get('success'), String.valueOf(result));
+        Map<String, Object> reconciliation = (Map<String, Object>) result.get(
+            'publicationIntentReconciliation'
+        );
+        System.assertEquals(
+            PublicationIntentPersistenceService.STATE_FULLY_RECONCILED,
+            reconciliation.get('intentState')
+        );
+    }
+
+    @IsTest
+    static void saveLwcMergeManifest_rejectsMissingScope() {
+        Connected_Org__c sourceOrg = createOrg('LWC15');
+        Connected_Org__c destOrg = createOrg('LWC16');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-Missing'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-Missing'
+        );
+
+        Map<String, Object> noComparison = DeploymentPlanController.saveLwcMergeManifest(
+            null,
+            plan.Id,
+            LWC_SESSION_ID
+        );
+        Map<String, Object> noPlan = DeploymentPlanController.saveLwcMergeManifest(
+            comparison.Id,
+            null,
+            LWC_SESSION_ID
+        );
+        Map<String, Object> noSession = DeploymentPlanController.saveLwcMergeManifest(
+            comparison.Id,
+            plan.Id,
+            '  '
+        );
+
+        System.assertNotEquals(true, noComparison.get('success'));
+        System.assertNotEquals(true, noPlan.get('success'));
+        System.assertNotEquals(true, noSession.get('success'));
+    }
+
+    @IsTest
+    static void fetchLwcManifestBackendReadsForPersist_success() {
+        Connected_Org__c sourceOrg = createOrg('LWC17');
+        Connected_Org__c destOrg = createOrg('LWC18');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-Fetch'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-Fetch'
+        );
+        installLwcManifestReadMock(comparison.Id, plan.Id, 200, 200);
+
+        Test.startTest();
+        Map<String, Object> reads =
+            DeploymentPlanController.fetchLwcManifestBackendReadsForPersist(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, reads.get('success'), String.valueOf(reads));
+        System.assertNotEquals(null, reads.get('manifestReadJson'));
+        System.assertNotEquals(null, reads.get('sessionReadJson'));
+    }
+
+    @IsTest
+    static void persistLwcMergeManifestFromBackendReads_persistsEnvelope() {
+        Connected_Org__c sourceOrg = createOrg('LWC19');
+        Connected_Org__c destOrg = createOrg('LWC20');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-LWC-PersistReads'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-LWC-PersistReads'
+        );
+        String manifestRead = lwcManifestReadJson(comparison.Id, plan.Id);
+        String sessionRead = lwcSessionReadJson(
+            new Map<String, Object>{
+                'publishState' => 'PUBLISHED',
+                'revertState' => 'NOT_REVERTED'
+            }
+        );
+
+        Test.startTest();
+        Map<String, Object> persisted =
+            DeploymentPlanController.persistLwcMergeManifestFromBackendReads(
+                comparison.Id,
+                plan.Id,
+                LWC_SESSION_ID,
+                manifestRead,
+                sessionRead
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, persisted.get('success'), String.valueOf(persisted));
+        System.assertEquals(false, persisted.get('gitMutationPerformed'));
+        DeploymentPlanController.DeploymentPlanState state =
+            DeploymentPlanController.getLatestDeploymentPlanState(comparison.Id);
+        System.assertNotEquals(null, state.latestLwcMergeManifestJson);
+    }
+
+    @IsTest
+    static void saveLatestApexMergeManifest_rejectsInvalidInput() {
+        Connected_Org__c sourceOrg = createOrg('ApexVal1');
+        Connected_Org__c destOrg = createOrg('ApexVal2');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Apex-Val'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Apex-Val'
+        );
+
+        Map<String, Object> missingPlan =
+            DeploymentPlanController.saveLatestApexMergeManifest(null, '{}');
+        Map<String, Object> missingJson =
+            DeploymentPlanController.saveLatestApexMergeManifest(plan.Id, '  ');
+
+        System.assertNotEquals(true, missingPlan.get('success'));
+        System.assertNotEquals(true, missingJson.get('success'));
+        System.assert(
+            String.valueOf(missingPlan.get('message'))
+                .contains('Deployment Plan Id is required.')
+        );
+        System.assert(
+            String.valueOf(missingJson.get('message')).contains('Manifest JSON is required.')
+        );
+    }
+
+    private class RevertRecoveryReadMock implements HttpCalloutMock {
+        String responseBody;
+
+        RevertRecoveryReadMock(String responseBody) {
+            this.responseBody = responseBody;
+        }
+
+        public HTTPResponse respond(HTTPRequest req) {
+            HttpResponse res = new HttpResponse();
+            res.setStatusCode(200);
+            res.setHeader('Content-Type', 'application/json');
+            res.setBody(responseBody);
+            return res;
+        }
+    }
+
+    private static final String REVERT_SESSION_ID = 'sess_revert_safety_marker';
+    private static final String REVERT_RECOVERY_JSON =
+        '{"salesforceIntentId":"intent-revert-marker"}';
+
+    @IsTest
+    static void persistApexSupersededSafetyMarkerBeforeRevert_persistsActiveMarker() {
+        Connected_Org__c sourceOrg = createOrg('RevMk1');
+        Connected_Org__c destOrg = createOrg('RevMk2');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Rev-Marker'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Rev-Marker'
+        );
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.persistApexSupersededSafetyMarkerBeforeRevert(
+                plan.Id,
+                REVERT_SESSION_ID
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, result.get('success'), String.valueOf(result));
+        Deployment_Plan__c updated = [
+            SELECT Apex_Merge_Manifest_JSON__c
+            FROM Deployment_Plan__c
+            WHERE Id = :plan.Id
+        ];
+        Map<String, Object> manifest = (Map<String, Object>) JSON.deserializeUntyped(
+            updated.Apex_Merge_Manifest_JSON__c
+        );
+        Map<String, Object> marker = (Map<String, Object>) manifest.get(
+            'deploymentEvidenceSupersededMarker'
+        );
+        System.assertEquals(true, marker.get('active'));
+        System.assertEquals(
+            'APEX_PUBLICATION_REVERT_PENDING',
+            marker.get('reason')
+        );
+        System.assertEquals(REVERT_SESSION_ID, marker.get('historicalMergeSessionId'));
+    }
+
+    @IsTest
+    static void persistApexSupersededSafetyMarkerBeforeRevert_rejectsMissingInputs() {
+        Connected_Org__c sourceOrg = createOrg('RevMk3');
+        Connected_Org__c destOrg = createOrg('RevMk4');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Rev-Marker-Val'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Rev-Marker-Val'
+        );
+
+        Map<String, Object> missingPlan =
+            DeploymentPlanController.persistApexSupersededSafetyMarkerBeforeRevert(
+                null,
+                REVERT_SESSION_ID
+            );
+        Map<String, Object> missingSession =
+            DeploymentPlanController.persistApexSupersededSafetyMarkerBeforeRevert(
+                plan.Id,
+                '  '
+            );
+
+        System.assertNotEquals(true, missingPlan.get('success'));
+        System.assertNotEquals(true, missingSession.get('success'));
+        System.assert(
+            String.valueOf(missingPlan.get('message')).contains('deploymentPlanId')
+        );
+        System.assert(
+            String.valueOf(missingSession.get('message')).contains('mergeSessionId')
+        );
+    }
+
+    @IsTest
+    static void rollbackApexRevertSafetyMarkerPending_requiresAuthoritativeRead() {
+        Connected_Org__c sourceOrg = createOrg('RevRb1');
+        Connected_Org__c destOrg = createOrg('RevRb2');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Rev-Rollback'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Rev-Rollback'
+        );
+
+        Map<String, Object> result =
+            DeploymentPlanController.rollbackApexRevertSafetyMarkerPending(
+                plan.Id,
+                REVERT_SESSION_ID
+            );
+
+        System.assertNotEquals(true, result.get('success'));
+        System.assertEquals(true, result.get('markerRetained'));
+        System.assertEquals(
+            'AUTHORITATIVE_READ_REQUIRED',
+            result.get('code')
+        );
+    }
+
+    @IsTest
+    static void reconcilePendingApexRevertSafetyMarker_confirmedRevertRetainsMarker() {
+        Connected_Org__c sourceOrg = createOrg('RevRec1');
+        Connected_Org__c destOrg = createOrg('RevRec2');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Rev-Reconcile-Confirmed'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Rev-Reconcile-Confirmed'
+        );
+        DeploymentPlanController.persistApexSupersededSafetyMarkerBeforeRevert(
+            plan.Id,
+            REVERT_SESSION_ID
+        );
+        Test.setMock(
+            HttpCalloutMock.class,
+            new RevertRecoveryReadMock('{"status":"REVERTED"}')
+        );
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.reconcilePendingApexRevertSafetyMarker(
+                comparison.Id,
+                plan.Id,
+                REVERT_SESSION_ID,
+                REVERT_RECOVERY_JSON
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, result.get('success'));
+        System.assertEquals(true, result.get('confirmedRevert'));
+        System.assertEquals(true, result.get('markerRetained'));
+        Deployment_Plan__c updated = [
+            SELECT Apex_Merge_Manifest_JSON__c
+            FROM Deployment_Plan__c
+            WHERE Id = :plan.Id
+        ];
+        Map<String, Object> manifest = (Map<String, Object>) JSON.deserializeUntyped(
+            updated.Apex_Merge_Manifest_JSON__c
+        );
+        Map<String, Object> marker = (Map<String, Object>) manifest.get(
+            'deploymentEvidenceSupersededMarker'
+        );
+        System.assertEquals(true, marker.get('active'));
+    }
+
+    @IsTest
+    static void reconcilePendingApexRevertSafetyMarker_insufficientEvidenceRetainsMarker() {
+        Connected_Org__c sourceOrg = createOrg('RevRec3');
+        Connected_Org__c destOrg = createOrg('RevRec4');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Rev-Reconcile-Insufficient'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Rev-Reconcile-Insufficient'
+        );
+        Test.setMock(
+            HttpCalloutMock.class,
+            new RevertRecoveryReadMock(
+                '{"success":true,"publicationRecovery":{"operations":[]}}'
+            )
+        );
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.reconcilePendingApexRevertSafetyMarker(
+                comparison.Id,
+                plan.Id,
+                REVERT_SESSION_ID,
+                REVERT_RECOVERY_JSON
+            );
+        Test.stopTest();
+
+        System.assertNotEquals(true, result.get('success'));
+        System.assertEquals(true, result.get('markerRetained'));
+        System.assertEquals('INSUFFICIENT_EVIDENCE', result.get('code'));
+    }
+
+    @IsTest
+    static void reconcilePendingApexRevertSafetyMarker_provenNoMutationClearsMarker() {
+        Connected_Org__c sourceOrg = createOrg('RevRec5');
+        Connected_Org__c destOrg = createOrg('RevRec6');
+        Metadata_Comparison__c comparison = createComparison(
+            sourceOrg,
+            destOrg,
+            'Cmp-Rev-Reconcile-Clear'
+        );
+        Deployment_Plan__c plan = createPlan(
+            comparison.Id,
+            sourceOrg.Id,
+            destOrg.Id,
+            'DP-Rev-Reconcile-Clear'
+        );
+        DeploymentPlanController.persistApexSupersededSafetyMarkerBeforeRevert(
+            plan.Id,
+            REVERT_SESSION_ID
+        );
+        Test.setMock(
+            HttpCalloutMock.class,
+            new RevertRecoveryReadMock(
+                '{"publicationRecovery":{"explicitNoRemoteMutationProven":true,"outcome":{"classification":"FAILED_PROVEN_NO_MUTATION"}}}'
+            )
+        );
+
+        Test.startTest();
+        Map<String, Object> result =
+            DeploymentPlanController.reconcilePendingApexRevertSafetyMarker(
+                comparison.Id,
+                plan.Id,
+                REVERT_SESSION_ID,
+                REVERT_RECOVERY_JSON
+            );
+        Test.stopTest();
+
+        System.assertEquals(true, result.get('success'));
+        System.assertEquals(true, result.get('markerCleared'));
+        System.assertEquals(false, result.get('markerRetained'));
+        Deployment_Plan__c updated = [
+            SELECT Apex_Merge_Manifest_JSON__c
+            FROM Deployment_Plan__c
+            WHERE Id = :plan.Id
+        ];
+        Map<String, Object> manifest = (Map<String, Object>) JSON.deserializeUntyped(
+            updated.Apex_Merge_Manifest_JSON__c
+        );
+        Map<String, Object> marker = (Map<String, Object>) manifest.get(
+            'deploymentEvidenceSupersededMarker'
+        );
+        System.assertEquals(false, marker.get('active'));
+        System.assertEquals(
+            'AUTHORITATIVE_NO_MUTATION_PROVEN',
+            marker.get('clearReason')
+        );
+    }
+
+    @IsTest
+    static void reconcilePendingApexRevertSafetyMarker_rejectsMissingIds() {
+        Map<String, Object> result =
+            DeploymentPlanController.reconcilePendingApexRevertSafetyMarker(
+                null,
+                null,
+                '',
+                REVERT_RECOVERY_JSON
+            );
+        System.assertNotEquals(true, result.get('success'));
+        System.assertEquals(true, result.get('markerRetained'));
+        System.assert(
+            String.valueOf(result.get('message')).contains('comparisonId')
         );
     }
 }

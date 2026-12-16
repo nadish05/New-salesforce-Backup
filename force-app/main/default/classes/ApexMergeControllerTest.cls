@@ -79,6 +79,9 @@ private class ApexMergeControllerTest {
         System.assert(req.containsKey('repoUrl'));
         System.assert(req.containsKey('classes'));
         System.assert(req.containsKey('eligibleClasses'));
+        System.assert(req.containsKey('refreshToken'), mock.body);
+        System.assert(req.containsKey('instanceUrl'), mock.body);
+        System.assert(req.containsKey('orgId'), mock.body);
     }
 
     @IsTest
@@ -681,6 +684,537 @@ private class ApexMergeControllerTest {
             mock.endpoint.endsWith('/sess_seal/seal'),
             mock.endpoint
         );
+    }
+
+    @IsTest
+    static void readApexMergeSessionForRecovery_postsReadWithOAuth() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+        MergeCaptureMock mock = new MergeCaptureMock(
+            200,
+            '{"success":true,"publicationRecovery":{"operations":[]}}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSessionForRecovery(
+            comparisonId,
+            plan.Id,
+            'sess_read',
+            '{"salesforceIntentId":"intent-1"}'
+        );
+        Test.stopTest();
+        System.assert(result.contains('success'), result);
+        System.assert(mock.endpoint.contains('/read'), mock.endpoint);
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assert(body.containsKey('refreshToken'), mock.body);
+        System.assert(body.containsKey('instanceUrl'), mock.body);
+        System.assertEquals('00Ddst0000000002', body.get('orgId'));
+    }
+
+    @IsTest
+    static void readApexMergeSessionForRecovery_blankSessionId_returnsFailureJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSessionForRecovery(
+            comparisonId,
+            plan.Id,
+            '',
+            '{"salesforceIntentId":"intent-1"}'
+        );
+        Test.stopTest();
+        System.assert(result.contains('mergeSessionId is required'), result);
+    }
+
+    @IsTest
+    static void readApexMergeSessionForRecovery_invalidRecoveryJson_returnsFailureJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
+        Test.startTest();
+        String blank = ApexMergeController.readApexMergeSessionForRecovery(
+            comparisonId,
+            plan.Id,
+            'sess_read',
+            ''
+        );
+        String emptyObj = ApexMergeController.readApexMergeSessionForRecovery(
+            comparisonId,
+            plan.Id,
+            'sess_read',
+            '{}'
+        );
+        Test.stopTest();
+        System.assert(blank.contains('recoveryVerificationJson is invalid'), blank);
+        System.assert(emptyObj.contains('recoveryVerificationJson is invalid'), emptyObj);
+    }
+
+    private static final String GIT_SHA40 =
+        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    @IsTest
+    static void buildSanitizedSessionReadExtensions_filtersAllowedKeysOnly() {
+        Map<String, Object> allowed = ApexMergeController.buildSanitizedSessionReadExtensions(
+            '{"publishedFileReview":{"mode":"list","target":"PUBLISH"},' +
+                '"gitOperationConfirmation":{"requested":true,"target":"PUBLISH"},' +
+                '"recoveryVerification":{"intentId":"i1"},' +
+                '"inspection":{"requested":true,"metadataName":"Foo"},' +
+                '"contentRequest":{"forbidden":true},"unknownKey":1}'
+        );
+        System.assertNotEquals(null, allowed);
+        System.assert(allowed.containsKey('publishedFileReview'));
+        System.assert(allowed.containsKey('gitOperationConfirmation'));
+        System.assert(allowed.containsKey('recoveryVerification'));
+        System.assert(allowed.containsKey('inspection'));
+        System.assert(!allowed.containsKey('contentRequest'));
+        System.assert(!allowed.containsKey('unknownKey'));
+
+        System.assertEquals(
+            null,
+            ApexMergeController.buildSanitizedSessionReadExtensions('')
+        );
+        System.assertEquals(
+            null,
+            ApexMergeController.buildSanitizedSessionReadExtensions('[]')
+        );
+        System.assertEquals(
+            null,
+            ApexMergeController.buildSanitizedSessionReadExtensions('{}')
+        );
+    }
+
+    @IsTest
+    static void readApexMergeSession_postsAuthorizedReadWithOAuth() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(
+            200,
+            '{"success":true,"status":"RESOLVED"}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_read_main',
+            null
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('RESOLVED'), result);
+        System.assertEquals('POST', mock.method);
+        System.assert(
+            mock.endpoint.endsWith('/sess_read_main/read'),
+            mock.endpoint
+        );
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assertEquals(String.valueOf(comparisonId), body.get('comparisonId'));
+        System.assertEquals(String.valueOf(plan.Id), body.get('deploymentPlanId'));
+        System.assert(body.containsKey('refreshToken'), mock.body);
+        System.assert(body.containsKey('instanceUrl'), mock.body);
+        System.assert(body.containsKey('orgId'), mock.body);
+        System.assertEquals('00Ddst0000000002', body.get('orgId'));
+        System.assert(
+            !body.containsKey('publishedFileReview'),
+            'Blank extensions must not be forwarded'
+        );
+        System.assert(!result.contains(MOCK_RT), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_completedInspection_postsAuthWithExtensions() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        String inspectionResponse =
+            '{"success":true,"completedApexInspection":{"inspectionScope":"COMPLETED_SEALED",' +
+            '"status":"SEALED","classes":[{"metadataName":"Foo","mergeMode":"FULL","status":"RESOLVED"}],' +
+            '"deploymentEvidence":{"deployable":true}}}';
+        MergeCaptureMock mock = new MergeCaptureMock(200, inspectionResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String extensions =
+            '{"inspection":{"requested":true,"metadataName":"Foo"}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_inspect',
+            extensions
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('completedApexInspection'), result);
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assert(body.containsKey('refreshToken'), mock.body);
+        System.assert(body.containsKey('instanceUrl'), mock.body);
+        System.assertEquals('00Ddst0000000002', body.get('orgId'));
+        System.assert(body.containsKey('inspection'), mock.body);
+        Map<String, Object> inspection =
+            (Map<String, Object>) body.get('inspection');
+        System.assertEquals(true, inspection.get('requested'));
+        System.assertEquals('Foo', inspection.get('metadataName'));
+        System.assertEquals(String.valueOf(comparisonId), body.get('comparisonId'));
+        System.assertEquals(String.valueOf(plan.Id), body.get('deploymentPlanId'));
+        System.assert(!result.contains(MOCK_RT), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_missingDestinationOrgId_throwsBeforeCallout() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+        Metadata_Comparison__c row = [
+            SELECT Destination_Org__c
+            FROM Metadata_Comparison__c
+            WHERE Id = :comparisonId
+            LIMIT 1
+        ];
+        update new Connected_Org__c(
+            Id = row.Destination_Org__c,
+            Org_ID__c = null
+        );
+
+        Boolean thrown = false;
+        Test.startTest();
+        try {
+            ApexMergeController.readApexMergeSession(
+                comparisonId,
+                plan.Id,
+                'sess_no_org',
+                '{"inspection":{"requested":true}}'
+            );
+        } catch (AuraHandledException e) {
+            thrown = true;
+        }
+        Test.stopTest();
+        System.assertEquals(true, thrown);
+    }
+
+    @IsTest
+    static void readApexMergeSession_publishedFileReviewList_forwardsContract() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        String listResponse =
+            '{"success":true,"publishedFileReview":{"files":[' +
+            '{"relativePath":"force-app/main/default/classes/Foo.cls"}]}}';
+        MergeCaptureMock mock = new MergeCaptureMock(200, listResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String extensions =
+            '{"publishedFileReview":{"requested":true,"mode":"list",' +
+            '"target":"PUBLISH","commitSha":"' +
+            GIT_SHA40 +
+            '"}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_list',
+            extensions
+        );
+        Test.stopTest();
+
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        Map<String, Object> review = (Map<String, Object>) body.get(
+            'publishedFileReview'
+        );
+        System.assertNotEquals(null, review);
+        System.assertEquals('list', review.get('mode'));
+        System.assertEquals('PUBLISH', review.get('target'));
+        System.assertEquals(GIT_SHA40, review.get('commitSha'));
+        System.assert(result.contains('Foo.cls'), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_publishedFileReviewContent_forwardsContract() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        String contentResponse =
+            '{"success":true,"publishedFileReview":{"content":"public class Foo {}"}}';
+        MergeCaptureMock mock = new MergeCaptureMock(200, contentResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String path = 'force-app/main/default/classes/Foo.cls';
+        String extensions =
+            '{"publishedFileReview":{"requested":true,"mode":"content",' +
+            '"target":"PUBLISH","relativePath":"' +
+            path +
+            '","commitSha":"' +
+            GIT_SHA40 +
+            '"}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_content',
+            extensions
+        );
+        Test.stopTest();
+
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        Map<String, Object> review = (Map<String, Object>) body.get(
+            'publishedFileReview'
+        );
+        System.assertEquals('content', review.get('mode'));
+        System.assertEquals(path, review.get('relativePath'));
+        System.assert(result.contains('public class Foo'), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_revertTarget_forwardsRestoredFileReview() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(
+            200,
+            '{"success":true,"publishedFileReview":{"files":[' +
+            '{"relativePath":"classes/Foo.cls"}]}}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String revertSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        String extensions =
+            '{"publishedFileReview":{"requested":true,"mode":"list",' +
+            '"target":"REVERT","commitSha":"' +
+            revertSha +
+            '"}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_revert_review',
+            extensions
+        );
+        Test.stopTest();
+
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        Map<String, Object> review = (Map<String, Object>) body.get(
+            'publishedFileReview'
+        );
+        System.assertEquals('REVERT', review.get('target'));
+        System.assertEquals(revertSha, review.get('commitSha'));
+        System.assert(result.contains('Foo.cls'), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_gitOperationConfirmation_publish() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(
+            200,
+            '{"success":true,"gitOperationConfirmation":{' +
+            '"outcome":"CONFIRMED_PUBLICATION","publishState":"PUBLISHED"}}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String extensions =
+            '{"gitOperationConfirmation":{"requested":true,"target":"PUBLISH",' +
+            '"backendOperationId":"op-pub-1","operationAttempt":2}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_confirm_pub',
+            extensions
+        );
+        Test.stopTest();
+
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        Map<String, Object> confirm = (Map<String, Object>) body.get(
+            'gitOperationConfirmation'
+        );
+        System.assertEquals('PUBLISH', confirm.get('target'));
+        System.assertEquals('op-pub-1', confirm.get('backendOperationId'));
+        System.assert(result.contains('CONFIRMED_PUBLICATION'), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_gitOperationConfirmation_revert() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(
+            200,
+            '{"success":true,"gitOperationConfirmation":{' +
+            '"outcome":"CONFIRMED_REVERT","revertState":"REVERTED"}}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String extensions =
+            '{"gitOperationConfirmation":{"requested":true,"target":"REVERT",' +
+            '"backendOperationId":"op-rev-9"}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_confirm_rev',
+            extensions
+        );
+        Test.stopTest();
+
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        Map<String, Object> confirm = (Map<String, Object>) body.get(
+            'gitOperationConfirmation'
+        );
+        System.assertEquals('REVERT', confirm.get('target'));
+        System.assert(result.contains('CONFIRMED_REVERT'), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_blankSessionId_returnsFailureJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            '',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('mergeSessionId is required'), result);
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertEquals(false, parsed.get('success'));
+    }
+
+    @IsTest
+    static void readApexMergeSession_wrongComparison_throws() {
+        Id comparisonId = seedComparisonAndPlan();
+        Id otherComparisonId = seedComparisonOnly();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        Boolean thrown = false;
+        try {
+            ApexMergeController.readApexMergeSession(
+                otherComparisonId,
+                plan.Id,
+                'sess_bad',
+                '{}'
+            );
+        } catch (AuraHandledException e) {
+            thrown = true;
+        }
+        System.assert(thrown, 'Expected plan/comparison mismatch to throw');
+    }
+
+    @IsTest
+    static void readApexMergeSession_backendRejected_preservesErrorBody() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        String errorBody =
+            '{"success":false,"code":"SESSION_ACCESS_DENIED","error":"Session not authorized."}';
+        MergeCaptureMock mock = new MergeCaptureMock(403, errorBody);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_denied',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('SESSION_ACCESS_DENIED'), result);
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertNotEquals(true, parsed.get('success'));
+    }
+
+    @IsTest
+    static void readApexMergeSession_backendHttpError_emptyBody_returnsFallbackJson() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(502, '');
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_502',
+            '{"publishedFileReview":{"requested":true,"mode":"list","target":"PUBLISH"}}'
+        );
+        Test.stopTest();
+
+        System.assert(
+            mock.endpoint.endsWith('/sess_502/read'),
+            mock.endpoint
+        );
+        Map<String, Object> parsed =
+            (Map<String, Object>) JSON.deserializeUntyped(result);
+        System.assertEquals(false, parsed.get('success'));
+        System.assertEquals(502, parsed.get('statusCode'));
+    }
+
+    @IsTest
+    static void readApexMergeSession_trimsSessionIdInEndpoint() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(200, '{"success":true}');
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        Test.startTest();
+        ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            ' trim_id ',
+            null
+        );
+        Test.stopTest();
+
+        System.assert(
+            mock.endpoint.endsWith('/trim_id/read'),
+            'Trimmed session id path: ' + mock.endpoint
+        );
+    }
+
+    private static Deployment_Plan__c planForComparison(Id comparisonId) {
+        return [
+            SELECT Id
+            FROM Deployment_Plan__c
+            WHERE Metadata_Comparison__c = :comparisonId
+            LIMIT 1
+        ];
     }
 
     private static Id seedComparisonOnly() {

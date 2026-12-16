@@ -2,6 +2,8 @@
  * Presentation helpers for lwcMergeStage — maps authoritative backend session shapes only.
  */
 
+import { humanChangeClassificationLabel } from './lwcMergeLifecycleModel';
+
 export const RESOLUTION_STATUS = {
     AUTO_RESOLVED: 'AUTO_RESOLVED',
     UNRESOLVED_CONFLICT: 'UNRESOLVED_CONFLICT',
@@ -16,6 +18,21 @@ export const DELETION_KIND = {
     FILE_DELETION: 'FILE_DELETION',
     BUNDLE_REMOVAL: 'BUNDLE_REMOVAL'
 };
+
+export function eligibleBundlesSignature(bundles) {
+    if (!Array.isArray(bundles)) {
+        return '';
+    }
+    return bundles
+        .map(
+            (bundle) =>
+                `${String(bundle?.metadataName || '').trim()}::${String(
+                    bundle?.bundleDirectory || ''
+                ).trim()}`
+        )
+        .sort()
+        .join('|');
+}
 
 export function parseControllerJson(raw) {
     if (raw == null || raw === '') {
@@ -154,6 +171,206 @@ export function buildReadinessBlockers(session) {
     return blockers;
 }
 
+export function fileTypePresentation(relativePath, fileType) {
+    const path = (relativePath || '').toLowerCase();
+    let kind = (fileType || '').toLowerCase();
+    if (!kind || kind === 'unknown') {
+        if (path.endsWith('.js')) {
+            kind = 'javascript';
+        } else if (path.endsWith('.html')) {
+            kind = 'html';
+        } else if (path.endsWith('.css')) {
+            kind = 'css';
+        } else if (path.endsWith('.xml')) {
+            kind = 'xml';
+        } else if (path.endsWith('.svg')) {
+            kind = 'svg';
+        } else {
+            kind = 'file';
+        }
+    }
+    const map = {
+        javascript: { abbr: 'JS', label: 'JavaScript file' },
+        html: { abbr: 'HTML', label: 'HTML file' },
+        css: { abbr: 'CSS', label: 'CSS file' },
+        xml: { abbr: 'XML', label: 'XML file' },
+        svg: { abbr: 'SVG', label: 'SVG file' }
+    };
+    const match = map[kind] || { abbr: 'FILE', label: 'Metadata file' };
+    return {
+        fileTypeKind: kind,
+        fileTypeAbbr: match.abbr,
+        fileTypeLabel: match.label,
+        fileTypeBadgeClass: `lwc-merge-file-type lwc-merge-file-type_${kind.replace(/[^a-z0-9]/g, '') || 'file'}`
+    };
+}
+
+export function fileRowNeedsAttention(bundle, file) {
+    const status = file.resolutionStatus;
+    if (
+        status === RESOLUTION_STATUS.UNRESOLVED_CONFLICT ||
+        status === RESOLUTION_STATUS.METHOD_MERGE_REQUIRED ||
+        status === RESOLUTION_STATUS.DELETION_PENDING
+    ) {
+        return true;
+    }
+    if (file.requiresScopeApproval && !isScopeApproved(bundle, file)) {
+        return true;
+    }
+    if (
+        file.requiresDeletionConfirmation &&
+        !isFileDeletionApproved(bundle, file)
+    ) {
+        return true;
+    }
+    const preview = file.methodMergePreview;
+    if (preview) {
+        if (preview.fullyResolved !== true) {
+            return true;
+        }
+        if ((preview.unresolvedDeclarationCount || 0) > 0) {
+            return true;
+        }
+        if ((preview.deletionPendingCount || 0) > 0) {
+            return true;
+        }
+    } else if (
+        file.requiresMethodMerge === true ||
+        status === RESOLUTION_STATUS.METHOD_MERGE_REQUIRED
+    ) {
+        return true;
+    }
+    return false;
+}
+
+export function bundleRowNeedsAttention(bundleRow) {
+    if (
+        bundleRow.summaryRequiresBundleRemoval === true &&
+        bundleRow.bundleRemovalApproved !== true
+    ) {
+        return true;
+    }
+    return (bundleRow.fileRows || []).some((file) => file.needsAttention === true);
+}
+
+export function buildAttentionFileKeyOrder(bundleRows) {
+    const keys = [];
+    for (const bundle of bundleRows || []) {
+        for (const file of bundle.fileRows || []) {
+            if (file.needsAttention === true) {
+                keys.push(file.key);
+            }
+        }
+    }
+    return keys;
+}
+
+export function filterBundleRowsForExplorer(bundleRows, attentionOnly) {
+    if (!attentionOnly) {
+        return bundleRows || [];
+    }
+    return (bundleRows || [])
+        .map((bundle) => {
+            const files = (bundle.fileRows || []).filter(
+                (file) => file.needsAttention === true
+            );
+            const bundleAttention =
+                bundle.summaryRequiresBundleRemoval === true &&
+                bundle.bundleRemovalApproved !== true;
+            if (!bundleAttention && files.length === 0) {
+                return null;
+            }
+            return {
+                ...bundle,
+                expanded: true,
+                expandIcon: 'utility:chevronright',
+                fileRows: files,
+                showBundleRemovalInExplorer: bundleAttention
+            };
+        })
+        .filter(Boolean);
+}
+
+/**
+ * Merge journey presentation from existing authoritative UI state (informational only).
+ */
+export function buildMergeJourneySteps(state) {
+    const steps = [
+        { id: 'review', label: 'Review' },
+        { id: 'resolve', label: 'Resolve' },
+        { id: 'finalize', label: 'Finalize' },
+        { id: 'publish', label: 'Publish' }
+    ];
+
+    const hasPreview = state.hasPreview === true;
+    const readyToSeal = state.readyToSeal === true;
+    const sealed = state.sealed === true;
+    const mergeCompleted = state.mergeCompleted === true;
+    const reverted = state.reverted === true;
+    const uncertain = state.uncertain === true;
+    const hasPendingApprovals = (state.pendingApprovals || 0) > 0;
+    const hasUnresolved = (state.unresolvedConflicts || 0) > 0;
+
+    const reviewComplete = hasPreview;
+    const resolveComplete =
+        hasPreview &&
+        readyToSeal &&
+        !hasPendingApprovals &&
+        !hasUnresolved;
+    const finalizeComplete = sealed;
+    const publishComplete =
+        mergeCompleted && !reverted && !uncertain;
+
+    let currentId = 'review';
+    if (!reviewComplete) {
+        currentId = 'review';
+    } else if (!resolveComplete) {
+        currentId = 'resolve';
+    } else if (!finalizeComplete) {
+        currentId = 'finalize';
+    } else {
+        currentId = 'publish';
+    }
+
+    const completionById = {
+        review: reviewComplete,
+        resolve: resolveComplete,
+        finalize: finalizeComplete,
+        publish: publishComplete
+    };
+
+    const statusHintsCurrent = {
+        review: 'Review bundles',
+        resolve: 'Resolve conflicts',
+        finalize: 'Seal manifest',
+        publish: 'Publish to Git'
+    };
+
+    return steps.map((step, index) => {
+        let status = 'upcoming';
+        if (completionById[step.id]) {
+            status = 'complete';
+        } else if (step.id === currentId) {
+            status = 'current';
+        }
+        let statusHint = 'Pending';
+        if (status === 'complete') {
+            statusHint = 'Complete';
+        } else if (status === 'current') {
+            statusHint = statusHintsCurrent[step.id] || 'In progress';
+        }
+        return {
+            ...step,
+            status,
+            ordinal: String(index + 1),
+            isComplete: status === 'complete',
+            statusHint,
+            cssClass: `lwc-merge-journey-step lwc-merge-journey-step_${status}`,
+            ariaCurrent: status === 'current' ? 'step' : undefined
+        };
+    });
+}
+
 export function buildBundlePresentationRows(bundles, selectedFileKey) {
     if (!Array.isArray(bundles)) {
         return [];
@@ -173,7 +390,7 @@ export function buildBundlePresentationRows(bundles, selectedFileKey) {
             unresolvedConflictCount: stats.unresolvedConflictCount,
             pendingApprovalCount: stats.pendingApprovalCount,
             expanded,
-            expandIcon: expanded ? 'utility:chevrondown' : 'utility:chevronright',
+            expandIcon: 'utility:chevronright',
             summaryRequiresBundleRemoval: Boolean(
                 bundle.preview?.summary?.requiresBundleRemovalReview
             ),
@@ -201,16 +418,26 @@ export function buildFilePresentationRows(bundle, selectedFileKey) {
             !isFileDeletionApproved(bundle, file);
 
         const key = fileRowKey(bundle.bundleIdentity, file.relativePath);
+        const needsAttention = fileRowNeedsAttention(bundle, file);
+        const typePresentation = fileTypePresentation(
+            file.bundleRelativePath || file.relativePath,
+            file.fileType
+        );
 
         return {
             key,
             isSelected: key === selectedFileKey,
             ariaCurrent: key === selectedFileKey ? 'true' : undefined,
+            needsAttention,
+            ...typePresentation,
             bundleIdentity: bundle.bundleIdentity,
             relativePath: file.relativePath,
             bundleRelativePath: file.bundleRelativePath || file.relativePath,
             fileType: file.fileType,
             changeClassification: file.changeClassification,
+            changeClassificationLabel: humanChangeClassificationLabel(
+                file.changeClassification
+            ),
             selectedForDeployment: file.selectedForDeployment,
             selectionLabel,
             status,
@@ -251,7 +478,7 @@ function resolutionStatusLabel(file) {
         case RESOLUTION_STATUS.AUTO_RESOLVED:
             return 'Resolved';
         case RESOLUTION_STATUS.UNRESOLVED_CONFLICT:
-            return 'Unresolved conflict';
+            return 'Decisions required';
         case RESOLUTION_STATUS.METHOD_MERGE_REQUIRED:
             return 'Method merge required';
         case RESOLUTION_STATUS.DELETION_PENDING:

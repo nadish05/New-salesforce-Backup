@@ -1,5 +1,5 @@
 <template>
-    <div class="page-container">
+    <div class={pageContainerClass}>
 
 
         <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -1684,6 +1684,167 @@
                             {mergeStepStatusLine}
                         </p>
 
+                        <template if:true={showStage4MergeParticipationPanel}>
+                            <section
+                                class="merge-prep slds-m-bottom_medium"
+                                aria-labelledby="merge-prep-heading">
+                                <header class="merge-prep__header">
+                                    <div class="merge-prep__header-icon" aria-hidden="true">
+                                        <lightning-icon
+                                            icon-name="utility:merge"
+                                            size="small"
+                                            alternative-text="">
+                                        </lightning-icon>
+                                    </div>
+                                    <div class="merge-prep__header-copy">
+                                        <p class="merge-prep__eyebrow">Optional step</p>
+                                        <h2 id="merge-prep-heading" class="merge-prep__title">
+                                            Merge preparation
+                                        </h2>
+                                        <p class="merge-prep__lead">
+                                            Choose whether to merge your metadata before deployment.
+                                        </p>
+                                    </div>
+                                </header>
+
+                                <div
+                                    class={mergeParticipationOptionsClass}
+                                    role="group"
+                                    aria-label="Optional merge steps">
+                                    <template if:true={showMergeParticipationApexOption}>
+                                        <div class={mergeParticipationApexOptionClass}>
+                                            <div class="merge-prep__card-check">
+                                                <lightning-input
+                                                    type="checkbox"
+                                                    variant="label-hidden"
+                                                    label="Select Apex Merge"
+                                                    name="apexMergeParticipation"
+                                                    checked={apexMergeParticipationSelected}
+                                                    onchange={handleApexMergeParticipationChange}>
+                                                </lightning-input>
+                                            </div>
+                                            <div class="merge-prep__card-body">
+                                                <div class="merge-prep__card-top">
+                                                    <div
+                                                        class="merge-prep__card-icon merge-prep__card-icon--apex"
+                                                        aria-hidden="true">
+                                                        <lightning-icon
+                                                            icon-name="utility:snippet"
+                                                            size="small"
+                                                            alternative-text="">
+                                                        </lightning-icon>
+                                                    </div>
+                                                    <div class="merge-prep__card-titles">
+                                                        <span class="merge-prep__card-heading">Apex Merge</span>
+                                                        <span
+                                                            class="merge-prep__badge"
+                                                            data-state={mergeParticipationApexStatusLabel}>
+                                                            {mergeParticipationApexStatusLabel}
+                                                        </span>
+                                                    </div>
+                                                    <span
+                                                        class="merge-prep__select-mark"
+                                                        aria-hidden="true">
+                                                        <lightning-icon
+                                                            icon-name="utility:check"
+                                                            size="xx-small"
+                                                            alternative-text="">
+                                                        </lightning-icon>
+                                                    </span>
+                                                </div>
+                                                <p class="merge-prep__card-desc">
+                                                    Resolve conflicts in eligible Apex classes before deployment review.
+                                                </p>
+                                                <p class="merge-prep__card-count">
+                                                    {mergeParticipationApexCount} eligible class(es)
+                                                </p>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <template if:true={showMergeParticipationLwcOption}>
+                                        <div class={mergeParticipationLwcOptionClass}>
+                                            <div class="merge-prep__card-check">
+                                                <lightning-input
+                                                    type="checkbox"
+                                                    variant="label-hidden"
+                                                    label="Select LWC Merge"
+                                                    name="lwcMergeParticipation"
+                                                    checked={lwcMergeParticipationSelected}
+                                                    onchange={handleLwcMergeParticipationChange}>
+                                                </lightning-input>
+                                            </div>
+                                            <div class="merge-prep__card-body">
+                                                <div class="merge-prep__card-top">
+                                                    <div
+                                                        class="merge-prep__card-icon merge-prep__card-icon--lwc"
+                                                        aria-hidden="true">
+                                                        <lightning-icon
+                                                            icon-name="utility:layers"
+                                                            size="small"
+                                                            alternative-text="">
+                                                        </lightning-icon>
+                                                    </div>
+                                                    <div class="merge-prep__card-titles">
+                                                        <span class="merge-prep__card-heading">LWC Merge</span>
+                                                        <span
+                                                            class="merge-prep__badge"
+                                                            data-state={mergeParticipationLwcStatusLabel}>
+                                                            {mergeParticipationLwcStatusLabel}
+                                                        </span>
+                                                    </div>
+                                                    <span
+                                                        class="merge-prep__select-mark"
+                                                        aria-hidden="true">
+                                                        <lightning-icon
+                                                            icon-name="utility:check"
+                                                            size="xx-small"
+                                                            alternative-text="">
+                                                        </lightning-icon>
+                                                    </span>
+                                                </div>
+                                                <p class="merge-prep__card-desc">
+                                                    Publish merged Lightning bundles to your source branch when needed.
+                                                </p>
+                                                <p class="merge-prep__card-count">
+                                                    {mergeParticipationLwcCount} eligible bundle(s)
+                                                </p>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+
+                                <div class="merge-prep__info" role="note">
+                                    <lightning-icon
+                                        icon-name="utility:info"
+                                        size="x-small"
+                                        alternative-text=""
+                                        class="merge-prep__info-icon">
+                                    </lightning-icon>
+                                    <p class="merge-prep__info-text">
+                                        Merging is optional. You can continue without merging, and all
+                                        selected metadata will remain included in your deployment.
+                                    </p>
+                                </div>
+
+                                <footer class="merge-prep__footer">
+                                    <p class="merge-prep__summary" role="status">
+                                        {mergeParticipationFooterSummary}
+                                    </p>
+                                    <div class="merge-prep__footer-action">
+                                        <lightning-button
+                                            class="merge-prep__primary-btn"
+                                            label={mergeParticipationPrimaryActionLabel}
+                                            variant="brand"
+                                            icon-name="utility:forward"
+                                            icon-position="right"
+                                            onclick={handleConfirmMergeParticipation}>
+                                        </lightning-button>
+                                    </div>
+                                </footer>
+                            </section>
+                        </template>
+
                         <template if:true={lwcHydrationMessage}>
                             <div
                                 class="slds-notify slds-notify_alert slds-alert_warning slds-m-bottom_small"
@@ -1700,15 +1861,43 @@
                             </div>
                         </template>
 
+                        <template if:true={showContinueWithoutApexMergeAction}>
+                            <div class="slds-m-bottom_x-small">
+                                <lightning-button
+                                    label="Continue without merge"
+                                    variant="neutral"
+                                    onclick={handleRequestAbandonApexMerge}>
+                                </lightning-button>
+                            </div>
+                        </template>
+
+                        <template if:true={showReturnToReviewFromApexButton}>
+                            <div class="slds-m-bottom_small">
+                                <lightning-button
+                                    label="Back to Deployment Review"
+                                    variant="neutral"
+                                    onclick={handleReturnToReviewFromApex}>
+                                </lightning-button>
+                            </div>
+                        </template>
+
                         <template if:true={showStage4ApexMergeWorkspace}>
                             <c-apex-merge-stage
+                                destination-org-id={planDestinationConnectedOrgId}
                                 comparison-id={selectedComparison}
                                 deployment-plan-id={currentDeploymentPlanId}
                                 merge-scope-key={mergeScopeKey}
+                                source-branch={sourceBranch}
                                 eligible-records={eligibleApexMergeRecordsForUi}
+                                inspection-mode={apexMergeInspectionMode}
+                                resume-merge-session-id={mergeSessionId}
+                                block-git-mutations={lwcGitMutationBlockedByLifecycle}
                                 onmergecomplete={handleApexMergeComplete}
                                 onmergebindingchange={handleApexMergeBindingChange}
-                                onmergeerror={handleApexMergeError}>
+                                onmergeerror={handleApexMergeError}
+                                onapexmergepublicationready={handleApexMergePublicationReady}
+                                onapexmergepublicationinvalidated={handleApexMergePublicationInvalidated}
+                                onapexmergeworkspaceevidence={handleApexMergeWorkspaceEvidence}>
                             </c-apex-merge-stage>
                         </template>
 
@@ -1722,27 +1911,97 @@
                             </div>
                         </template>
 
+                        <template if:true={showContinueWithoutLwcMergeAction}>
+                            <div class="slds-m-bottom_x-small">
+                                <lightning-button
+                                    label="Continue without merge"
+                                    variant="neutral"
+                                    onclick={handleRequestAbandonLwcMerge}>
+                                </lightning-button>
+                            </div>
+                        </template>
+
+                        <template if:true={showPublicationIntentRecoveryPanel}>
+                            <div class="slds-box slds-theme_warning slds-m-bottom_medium" role="status">
+                                <p class="slds-text-body_regular">{publicationIntentRecoveryStatusLabel}</p>
+                                <div class="slds-m-top_small">
+                                    <lightning-button
+                                        variant="brand"
+                                        label="Verify publication status"
+                                        onclick={handleVerifyPublicationIntentRecovery}
+                                        disabled={publicationIntentRecoveryInFlight}>
+                                    </lightning-button>
+                                </div>
+                            </div>
+                        </template>
+
                         <template if:true={showStage4LwcMergeWorkspace}>
                             <c-lwc-merge-stage
                                 comparison-id={selectedComparison}
                                 deployment-plan-id={currentDeploymentPlanId}
+                                destination-org-id={planDestinationConnectedOrgId}
                                 eligible-bundles={eligibleLwcBundlesForMerge}
                                 source-branch={sourceBranch}
                                 destination-branch={destinationBranch}
                                 apex-merge-binding-version={mergeBindingVersion}
                                 suppress-auto-session-create={lwcSuppressAutoSessionForComponent}
                                 inspection-mode={lwcMergeInspectionMode}
+                                inspection-authoritative-persistence-known={lwcInspectionAuthoritativePersistenceKnown}
                                 resume-session-id={lwcMergeSessionId}
                                 block-git-mutations={lwcGitMutationBlockedByLifecycle}
                                 onlwmergecomplete={handleLwcMergeComplete}
                                 onlwmergepublicationinvalidated={handleLwcMergePublicationInvalidated}
-                                onlwmergegitmutationpending={handleLwcMergeGitMutationPending}>
+                                onlwmergegitmutationpending={handleLwcMergeGitMutationPending}
+                                onlwmergeworkspaceevidence={handleLwcMergeWorkspaceEvidence}
+                                onlwmergepublicationrisk={handleLwcMergePublicationRisk}>
                             </c-lwc-merge-stage>
                         </template>
 
                         <!-- PHASE 3 — Deployment Review workspace (relocated HTML only) -->
                         <template if:true={selectedComparisonDetails}>
                         <template if:true={showStage4ReviewSection}>
+
+                        <template if:true={showChangeMergeOptionsAction}>
+                            <div class="slds-m-bottom_small">
+                                <lightning-button
+                                    label="Change merge options"
+                                    variant="neutral"
+                                    onclick={handleChangeMergeOptions}>
+                                </lightning-button>
+                            </div>
+                        </template>
+
+                        <template if:true={apexPublicationRevertReviewMessage}>
+                            <div
+                                class="slds-box slds-theme_warning slds-m-bottom_small"
+                                role="status">
+                                <p class="slds-text-body_regular">
+                                    {apexPublicationRevertReviewMessage}
+                                </p>
+                            </div>
+                        </template>
+
+                        <template if:true={showRemergeApexButton}>
+                            <div class="slds-m-bottom_small">
+                                <lightning-button
+                                    label="Re-merge Apex"
+                                    variant="brand"
+                                    title="Start a new Apex merge session on this deployment plan after publication revert"
+                                    onclick={handleRemergeApex}>
+                                </lightning-button>
+                            </div>
+                        </template>
+
+                        <template if:true={showViewApexMergeButton}>
+                            <div class="slds-m-bottom_small">
+                                <lightning-button
+                                    label="View Apex Merge"
+                                    variant="neutral"
+                                    title="Return to the completed Apex merge session for inspection or publication revert"
+                                    onclick={handleViewApexMerge}>
+                                </lightning-button>
+                            </div>
+                        </template>
 
                         <template if:true={showViewLwcMergeButton}>
                             <div class="slds-m-bottom_small">
@@ -1885,6 +2144,13 @@
                                         </lightning-accordion>
                                     </template>
                                 </div>
+                                <template if:true={showCombinedSourceVerificationStatus}>
+                                    <div class="slds-p-horizontal_medium slds-p-bottom_small">
+                                        <p class="slds-text-body_regular slds-text-color_weak">
+                                            {combinedSourceVerificationBannerMessage}
+                                        </p>
+                                    </div>
+                                </template>
                                 <div slot="footer" class="slds-text-align_right">
                                     <lightning-button
                                         label="Validate Source"
@@ -3701,6 +3967,41 @@
 
                         </template>
                         <!-- /selectedComparisonDetails inside Stage 6 -->
+
+            <!-- Abandon merge confirmation -->
+            <template if:true={showAbandonMergeConfirmation}>
+                <section
+                    role="dialog"
+                    tabindex="-1"
+                    class="slds-modal slds-fade-in-open"
+                    aria-labelledby="abandon-merge-heading">
+                    <div class="slds-modal__container">
+                        <header class="slds-modal__header">
+                            <h2 id="abandon-merge-heading" class="slds-text-heading_medium">
+                                Continue without merging?
+                            </h2>
+                        </header>
+                        <div class="slds-modal__content slds-p-around_medium">
+                            <p>
+                                Your unfinished merge decisions will not be used for deployment.
+                                All selected metadata will remain included.
+                            </p>
+                        </div>
+                        <footer class="slds-modal__footer">
+                            <lightning-button
+                                label="Cancel"
+                                onclick={handleCancelAbandonMerge}>
+                            </lightning-button>
+                            <lightning-button
+                                label="Continue without merge"
+                                variant="brand"
+                                onclick={handleConfirmAbandonMerge}>
+                            </lightning-button>
+                        </footer>
+                    </div>
+                </section>
+                <div class="slds-backdrop slds-backdrop_open"></div>
+            </template>
 
             <!-- Deploy Confirmation Modal -->
             <template if:true={showDeployConfirmation}>

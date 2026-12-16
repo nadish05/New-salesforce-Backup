@@ -3,6 +3,7 @@
  */
 
 import { buildSideBySideDiffRows } from './lwcMergeLineDiff';
+import { humanChangeClassificationLabel } from './lwcMergeLifecycleModel';
 
 export const CONTENT_AVAILABILITY = {
     PRESENT: 'PRESENT',
@@ -18,6 +19,21 @@ export const CONTENT_AVAILABILITY = {
 };
 
 export const BOUNDED_PROJECTION = 'CONTENT_READ_BOUNDED';
+
+export const INSPECTION_CONTENT_SCOPE = {
+    ACTIVE: 'ACTIVE',
+    HISTORICAL: 'HISTORICAL'
+};
+
+export function normalizeInspectionScope(value) {
+    if (value === INSPECTION_CONTENT_SCOPE.HISTORICAL) {
+        return INSPECTION_CONTENT_SCOPE.HISTORICAL;
+    }
+    if (value === INSPECTION_CONTENT_SCOPE.ACTIVE) {
+        return INSPECTION_CONTENT_SCOPE.ACTIVE;
+    }
+    return null;
+}
 
 export function availabilityUserMessage(sideLabel, availability) {
     switch (availability) {
@@ -172,6 +188,23 @@ export function fileHasResolvableDeclarationChoices(file) {
     );
 }
 
+export function humanResolutionStatusLabel(resolutionStatus) {
+    switch (resolutionStatus) {
+        case 'AUTO_RESOLVED':
+            return 'Automatically resolved';
+        case 'UNRESOLVED_CONFLICT':
+            return 'Unresolved conflict';
+        case 'METHOD_MERGE_REQUIRED':
+            return 'Method merge required';
+        case 'DELETION_PENDING':
+            return 'Deletion pending approval';
+        case 'RESOLVED':
+            return 'Resolved';
+        default:
+            return resolutionStatus || 'Unknown';
+    }
+}
+
 export function buildFileContentPresentation(preview) {
     if (!preview) {
         return null;
@@ -195,13 +228,28 @@ export function buildFileContentPresentation(preview) {
         preview.proposed?.availability === CONTENT_AVAILABILITY.PRESENT ||
         preview.proposed?.availability === CONTENT_AVAILABILITY.EMPTY;
 
+    const baseAvailability = preview.base?.availability || null;
+    const baseCommonAvailable = baseAvailability === CONTENT_AVAILABILITY.PRESENT;
+    const inspectionScope = normalizeInspectionScope(preview.inspectionScope);
+
     return {
         bundleId: preview.bundleId,
         relativePath: preview.relativePath,
         revision: preview.revision,
         fileType: preview.fileType,
         changeClassification: preview.changeClassification,
+        changeClassificationLabel: humanChangeClassificationLabel(
+            preview.changeClassification
+        ),
+        inspectionScope,
+        historicalSnapshotMessage:
+            inspectionScope === INSPECTION_CONTENT_SCOPE.HISTORICAL
+                ? 'Original merge snapshot — this content reflects the versions used during the merge, not necessarily the current Git branches.'
+                : null,
         resolutionStatus: preview.resolutionStatus,
+        resolutionStatusLabel: humanResolutionStatusLabel(
+            preview.resolutionStatus
+        ),
         base,
         source,
         destination,
@@ -211,6 +259,10 @@ export function buildFileContentPresentation(preview) {
         proposedText: proposed.showCode ? proposed.text : '',
         sourceDestDiff,
         baseSourceDiff,
-        showSourceDestComparison: true
+        showSourceDestComparison: true,
+        baseCommonAvailable,
+        baseAbsentMessage: baseCommonAvailable
+            ? null
+            : base.message || 'No common base file available.'
     };
 }

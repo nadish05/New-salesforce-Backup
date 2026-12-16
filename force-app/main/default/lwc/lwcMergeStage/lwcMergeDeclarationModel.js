@@ -11,6 +11,116 @@ export const DECLARATION_STATUS = {
 
 const SOURCE_GAP_KIND = 'SOURCE_GAP';
 
+export function declarationKindLabel(kind, isGap) {
+    if (isGap) {
+        return 'Structural region';
+    }
+    const normalized = String(kind || '').toUpperCase();
+    switch (normalized) {
+        case 'METHOD':
+        case 'INSTANCE_METHOD':
+        case 'STATIC_METHOD':
+            return 'Method';
+        case 'PROPERTY':
+        case 'INSTANCE_PROPERTY':
+            return 'Property';
+        case 'GETTER':
+            return 'Getter';
+        case 'SETTER':
+            return 'Setter';
+        case 'IMPORT':
+            return 'Import';
+        case 'CLASS':
+        case 'CLASS_HEADER':
+            return 'Class';
+        default:
+            return kind ? String(kind).replace(/_/g, ' ') : 'Declaration';
+    }
+}
+
+export function declarationPresentationNeedsAttention(row) {
+    if (!row) {
+        return false;
+    }
+    if (row.deletionApprovalRequired === true) {
+        return true;
+    }
+    if (row.status === DECLARATION_STATUS.CONFLICT) {
+        return true;
+    }
+    if (row.status === DECLARATION_STATUS.DELETION_PENDING) {
+        return true;
+    }
+    if (row.allowsResolve === true) {
+        return true;
+    }
+    return false;
+}
+
+export function buildAttentionDeclarationIds(rows) {
+    return (rows || [])
+        .filter((row) => declarationPresentationNeedsAttention(row))
+        .map((row) => row.declarationId);
+}
+
+export function buildDeclarationGroupSections(rows) {
+    const needsDecision = [];
+    const pendingApprovals = [];
+    const autoResolved = [];
+    const otherResolved = [];
+
+    for (const row of rows || []) {
+        if (
+            row.deletionApprovalRequired ||
+            row.status === DECLARATION_STATUS.DELETION_PENDING
+        ) {
+            pendingApprovals.push(row);
+            continue;
+        }
+        if (
+            row.status === DECLARATION_STATUS.CONFLICT ||
+            row.allowsResolve === true
+        ) {
+            needsDecision.push(row);
+            continue;
+        }
+        if (row.status === DECLARATION_STATUS.AUTO_RESOLVED) {
+            autoResolved.push(row);
+            continue;
+        }
+        otherResolved.push(row);
+    }
+
+    return [
+        {
+            id: 'needs_decision',
+            label: 'Needs your decision',
+            rows: needsDecision,
+            emptyHidden: true
+        },
+        {
+            id: 'pending_approvals',
+            label: 'Pending approvals',
+            rows: pendingApprovals,
+            emptyHidden: true
+        },
+        {
+            id: 'auto_resolved',
+            label: 'Automatically resolved',
+            rows: autoResolved,
+            collapsible: true,
+            emptyHidden: true
+        },
+        {
+            id: 'other_resolved',
+            label: 'Other resolved',
+            rows: otherResolved,
+            collapsible: true,
+            emptyHidden: true
+        }
+    ].filter((section) => section.rows.length > 0);
+}
+
 function branchTextLabel(text, branchName, options = {}) {
     const baseAbsent =
         options.baseAbsent === true || options.baseAvailability === 'ABSENT';
@@ -155,7 +265,11 @@ export function buildDeclarationPresentationRows(
             declaration.kind === SOURCE_GAP_KIND ||
             (declaration.declarationId || '').includes(':gap:');
 
-        const gapLabel = isGap ? 'Structural region (SOURCE_GAP)' : null;
+        const gapLabel = isGap ? 'Structural region between source sections' : null;
+        const kindLabel = declarationKindLabel(declaration.kind, isGap);
+        const displayName = isGap
+            ? kindLabel
+            : declaration.name || declaration.declarationId;
         const declarationBaseAbsent =
             declaration.baseAbsent === true ||
             declaration.baseAvailability === 'ABSENT' ||
@@ -165,7 +279,18 @@ export function buildDeclarationPresentationRows(
             key,
             declarationId: declaration.declarationId,
             name: declaration.name || declaration.declarationId,
+            displayName,
             kind: declaration.kind,
+            kindLabel,
+            needsAttention: declarationPresentationNeedsAttention({
+                status: declaration.status,
+                allowsResolve: declarationAllowsResolution(declaration),
+                deletionApprovalRequired: declarationRequiresDeletionApproval(
+                    declaration,
+                    bundle,
+                    fileRelativePath
+                )
+            }),
             status: declaration.status,
             statusLabel: statusLabel(declaration.status),
             statusBadgeClass: statusBadgeClass(declaration.status),
@@ -216,6 +341,7 @@ export function buildSelectedDeclarationDetail(row) {
         showDeletionWarning:
             row.deletionApprovalRequired && !row.isGap,
         showGapNotice: row.isGap,
+        showSelectedVersion: row.status === DECLARATION_STATUS.RESOLVED,
         resolveHint: row.isGap
             ? 'Resolve this structural region only when the server reports a supported conflict.'
             : null

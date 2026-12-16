@@ -32,45 +32,74 @@ export function collectMethodPublishMetadataNames(classRows) {
         .filter((name) => Boolean(String(name || '').trim()));
 }
 
-export function isPublishResponseConfirmed(parsed) {
+import {
+    isApexPublicationDisplaySuccess,
+    isApexRevertDisplaySuccess,
+    isHistoricalGitWorkspaceResponse
+} from 'c/gitWorkspaceContract';
+
+export function isPublishResponseConfirmed(parsed, options = {}) {
+    if (options?.legacyWeakCheck === true) {
+        return isPublishResponseConfirmedLegacyWeak(parsed);
+    }
+    return isApexPublicationDisplaySuccess(parsed);
+}
+
+function isPublishResponseConfirmedLegacyWeak(parsed) {
     if (!parsed || parsed.success === false) {
         return false;
     }
-
-    const sha = parsed.publishedCommitSha;
-
-    return (
-        parsed.publishState === PUBLISH_STATE.PUBLISHED &&
-        typeof sha === 'string' &&
-        sha.trim().length > 0
-    );
+    const GIT_SHA40 = /^[a-f0-9]{40}$/i;
+    const sha = String(parsed.publishedCommitSha || '').trim();
+    return parsed.publishState === PUBLISH_STATE.PUBLISHED && GIT_SHA40.test(sha);
 }
 
 export function isSessionPublishConfirmed(statusPayload) {
     if (!statusPayload || statusPayload.success === false) {
         return false;
     }
-
+    if (isHistoricalGitWorkspaceResponse(statusPayload)) {
+        return false;
+    }
+    if (statusPayload.gitWorkspaceStatus) {
+        return isApexPublicationDisplaySuccess({
+            success: true,
+            publishState:
+                statusPayload.publishState ||
+                statusPayload.publish?.publishState,
+            publishedCommitSha:
+                statusPayload.publishedCommitSha ||
+                statusPayload.publish?.publishedCommitSha,
+            gitWorkspaceStatus: statusPayload.gitWorkspaceStatus
+        });
+    }
     const publish =
         statusPayload.publish ||
         (statusPayload.publishState
             ? {
                   publishState: statusPayload.publishState,
-                  publishedCommitSha: statusPayload.publishedCommitSha
+                  publishedCommitSha: statusPayload.publishedCommitSha,
+                  gitWorkspaceStatus: statusPayload.gitWorkspaceStatus
               }
             : null);
-
     if (!publish) {
         return false;
     }
-
-    const sha = publish.publishedCommitSha;
-
-    return (
-        publish.publishState === PUBLISH_STATE.PUBLISHED &&
-        typeof sha === 'string' &&
-        sha.trim().length > 0
-    );
+    const workspace =
+        publish.gitWorkspaceStatus || statusPayload.gitWorkspaceStatus;
+    if (!workspace) {
+        return isPublishResponseConfirmedLegacyWeak({
+            success: true,
+            publishState: publish.publishState,
+            publishedCommitSha: publish.publishedCommitSha
+        });
+    }
+    return isApexPublicationDisplaySuccess({
+        success: true,
+        publishState: publish.publishState,
+        publishedCommitSha: publish.publishedCommitSha,
+        gitWorkspaceStatus: workspace
+    });
 }
 
 export function sessionRequiresMethodPublish(classRows) {
@@ -85,12 +114,14 @@ export function resolveMergeModeFromResponse(parsed, fallbackMode) {
     return fallbackMode;
 }
 
-export function isRevertResponseConfirmed(parsed) {
-    if (!parsed || parsed.success === false) {
-        return false;
+export function isRevertResponseConfirmed(parsed, options = {}) {
+    if (options?.legacyWeakCheck === true) {
+        if (!parsed || parsed.success === false) {
+            return false;
+        }
+        return parsed.revertState === REVERT_STATE.REVERTED;
     }
-
-    return parsed.revertState === REVERT_STATE.REVERTED;
+    return isApexRevertDisplaySuccess(parsed);
 }
 
 export function isSessionReverted(statusPayload) {
@@ -141,6 +172,40 @@ export function isRevertOutcomeAmbiguous(error, parsed) {
     }
 
     return false;
+}
+
+export function buildApexRevertMarkerRecoveryVerification() {
+    return {
+        requested: true,
+        target: 'REVERT'
+    };
+}
+
+/**
+ * When true, the durable pending revert marker must remain until authoritative recovery.
+ */
+export function shouldRetainPendingRevertSafetyMarker(error, parsed) {
+    if (isRevertResponseConfirmed(parsed)) {
+        return false;
+    }
+    if (isRevertOutcomeAmbiguous(error, parsed)) {
+        return true;
+    }
+    if (!parsed) {
+        return true;
+    }
+    return false;
+}
+
+export function isDefinitiveRevertRequestRejected(parsed) {
+    if (!parsed || parsed.success !== false) {
+        return false;
+    }
+    if (isRevertOutcomeAmbiguous(null, parsed)) {
+        return false;
+    }
+    const code = String(parsed.code || parsed.errorCode || '').trim();
+    return code.length > 0;
 }
 
 export function isPublishOutcomeAmbiguous(error, parsed) {

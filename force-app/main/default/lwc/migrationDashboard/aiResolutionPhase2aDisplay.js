@@ -127,7 +127,7 @@ export function mapConflictDisplay(conflict) {
 
 /**
  * @param {object|null|undefined} resolution
- * @returns {{ show: boolean, action: string|null, reason: string|null, steps: Array<{ id: string, text: string }> }}
+ * @returns {{ show: boolean, action: string|null, reason: string|null, steps: Array<{ id: string, text: string }>, hasSteps: boolean }}
  */
 export function mapResolutionStepsDisplay(resolution, rowId = 'row') {
     if (!isPlainObject(resolution)) {
@@ -135,7 +135,8 @@ export function mapResolutionStepsDisplay(resolution, rowId = 'row') {
             show: false,
             action: null,
             reason: null,
-            steps: []
+            steps: [],
+            hasSteps: false
         };
     }
 

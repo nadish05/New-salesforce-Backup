@@ -7,23 +7,32 @@
                 Apex Merge
             </h2>
             <p class="apex-merge-subtitle slds-text-body_small">
-                Full-class or method-level merge preview for modified Apex before Deployment Review
+                <template if:false={isCompletedInspectionMode}>
+                    Full-class or method-level merge preview for modified Apex before Deployment Review
+                </template>
+                <template if:true={isCompletedInspectionMode}>
+                    Read-only inspection of the completed Apex merge session
+                </template>
             </p>
         </div>
 
         <div class="section-card-body slds-p-around_medium">
+            <template if:true={isCompletedInspectionMode}>
+                <div
+                    class="apex-inspection-banner slds-box slds-theme_shade slds-m-bottom_medium"
+                    role="status">
+                    <p class="slds-text-body_regular">{inspectionStatusMessage}</p>
+                    <template if:true={inspectionClassNotice}>
+                        <p class="slds-text-body_small slds-m-top_x-small">{inspectionClassNotice}</p>
+                    </template>
+                </div>
+            </template>
             <div
                 class="slds-assistive-text apex-merge-live-region"
                 aria-live="polite"
                 aria-atomic="true">
                 {liveRegionMessage}
             </div>
-
-            <template if:true={isInitializing}>
-                <lightning-spinner
-                    alternative-text="Initializing merge session">
-                </lightning-spinner>
-            </template>
 
             <template if:true={sessionError}>
                 <p class="slds-text-color_error apex-merge-error" role="alert">
@@ -107,25 +116,27 @@
                                     {selectedClassContextLine}
                                 </p>
                             </header>
-                            <div
-                                class="slds-button-group apex-merge-preview-actions"
-                                role="group"
-                                aria-label="Merge preview actions">
-                                <lightning-button
-                                    label="Full Class Merge Preview"
-                                    variant="neutral"
-                                    class={fullPreviewActionClass}
-                                    onclick={handlePreviewFullMerge}
-                                    disabled={isPreviewFullMergeDisabled}>
-                                </lightning-button>
-                                <lightning-button
-                                    label="Method Merge Preview"
-                                    variant="neutral"
-                                    class={methodPreviewActionClass}
-                                    onclick={handlePreviewMethodMerge}
-                                    disabled={isMethodPreviewActionDisabled}>
-                                </lightning-button>
-                            </div>
+                            <template if:false={isCompletedInspectionMode}>
+                                <div
+                                    class="slds-button-group apex-merge-preview-actions"
+                                    role="group"
+                                    aria-label="Merge preview actions">
+                                    <lightning-button
+                                        label="Full Class Merge Preview"
+                                        variant="neutral"
+                                        class={fullPreviewActionClass}
+                                        onclick={handlePreviewFullMerge}
+                                        disabled={isPreviewFullMergeDisabled}>
+                                    </lightning-button>
+                                    <lightning-button
+                                        label="Method Merge Preview"
+                                        variant="neutral"
+                                        class={methodPreviewActionClass}
+                                        onclick={handlePreviewMethodMerge}
+                                        disabled={isMethodPreviewActionDisabled}>
+                                    </lightning-button>
+                                </div>
+                            </template>
 
                             <template if:true={showRevertPublishedConfirm}>
                                 <section
@@ -146,7 +157,7 @@
                                             <p
                                                 id="revert-publish-description"
                                                 class="slds-text-body_regular">
-                                                This will restore the published Apex classes in the Source GitHub branch to their exact state before this merge publish. The Destination branch and both Salesforce orgs will remain unchanged. This merge session will become permanently REVERTED and cannot be reused.
+                                                {revertPublishedConfirmDescription}
                                             </p>
                                         </div>
                                         <footer class="slds-modal__footer">
@@ -215,13 +226,6 @@
                                     </div>
                                 </section>
                                 <div class="slds-backdrop slds-backdrop_open"></div>
-                            </template>
-
-                            <template if:true={isLoadingPreview}>
-                                <lightning-spinner
-                                    size="small"
-                                    alternative-text="Loading preview">
-                                </lightning-spinner>
                             </template>
 
                             <template if:true={showMethodMergedPreview}>
@@ -626,12 +630,6 @@
                                         <p class="slds-text-body_small slds-text-color_weak">
                                             No methods were returned for this class preview.
                                         </p>
-                                    </template>
-                                    <template if:true={isMethodResolveBusy}>
-                                        <lightning-spinner
-                                            size="small"
-                                            alternative-text="Resolving method">
-                                        </lightning-spinner>
                                     </template>
                                 </section>
                             </template>
@@ -1050,61 +1048,384 @@
                     </div>
                 </div>
 
+                <template if:true={showMergeAiProposedPanel}>
+                    <section class="merge-ai-summary merge-ai-summary_pre-merge slds-m-top_medium" aria-label="AI Merge Summary">
+                        <header class="merge-ai-summary__header">
+                            <div class="merge-ai-summary__intro">
+                                <span class="merge-ai-summary__icon">
+                                    <lightning-icon icon-name="utility:einstein" size="small" alternative-text=""></lightning-icon>
+                                </span>
+                                <div>
+                                    <h5 class="merge-ai-summary__title">AI Merge Summary</h5>
+                                    <p class="merge-ai-summary__subtitle">{mergeAiPanelSubtitle}</p>
+                                    <p class="merge-ai-summary__context-badge">Advisory · optional · proposed merge</p>
+                                </div>
+                            </div>
+                            <div class="merge-ai-summary__header-actions">
+                                <template if:true={mergeAiHasDisplayedSummary}>
+                                    <lightning-button label="Copy Summary" variant="neutral" onclick={handleCopyMergeAiSummary}></lightning-button>
+                                    <lightning-button label="Regenerate" variant="neutral" class="slds-m-left_x-small" onclick={handleRegenerateMergeAiSummary} disabled={mergeAiLoading}></lightning-button>
+                                    <lightning-button label={mergeAiReportToggleLabel} variant="neutral" class="slds-m-left_x-small" onclick={handleToggleMergeAiExpanded} aria-expanded={mergeAiExpanded}></lightning-button>
+                                </template>
+                            </div>
+                        </header>
+                        <div class="merge-ai-summary__controls">
+                            <lightning-radio-group name="mergeAiScopeProposed" label="Summary scope" options={mergeAiScopeOptions} value={mergeAiScope} type="button" onchange={handleMergeAiScopeChange}></lightning-radio-group>
+                            <template if:true={mergeAiShowIndividualSelector}>
+                                <lightning-combobox class="merge-ai-summary__individual" label={mergeAiIndividualSelectorLabel} value={mergeAiIndividualId} options={mergeAiIndividualOptions} placeholder="Select class" onchange={handleMergeAiIndividualChange}></lightning-combobox>
+                            </template>
+                            <lightning-combobox class="merge-ai-summary__provider" label="AI provider" value={mergeAiProvider} options={mergeAiProviderOptions} onchange={handleMergeAiProviderChange}></lightning-combobox>
+                            <lightning-button label="Generate Summary" variant="brand" class="merge-ai-summary__generate" onclick={handleGenerateMergeAiSummary} disabled={mergeAiGenerateDisabled}></lightning-button>
+                        </div>
+                        <template if:true={mergeAiShowEmptyHint}>
+                            <p class="merge-ai-summary__empty-hint" role="note">{mergeAiEmptyStateHint}</p>
+                        </template>
+                        <template if:true={mergeAiLoading}>
+                            <div class="merge-ai-summary__loading-panel" role="status" aria-live="polite" aria-busy="true">
+                                <div class="merge-ai-summary__loading-inner">
+                                    <div class="slds-spinner slds-spinner_small slds-spinner_inline merge-ai-summary__spinner" role="status">
+                                        <span class="slds-assistive-text">{mergeAiLoadingTitle}</span>
+                                        <div class="slds-spinner__dot-a"></div>
+                                        <div class="slds-spinner__dot-b"></div>
+                                    </div>
+                                    <div class="merge-ai-summary__loading-copy">
+                                        <p class="merge-ai-summary__loading-title">{mergeAiLoadingTitle}</p>
+                                        <p class="merge-ai-summary__loading-detail">{mergeAiLoadingDetail}</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+                        <template if:true={mergeAiError}>
+                            <div class="merge-ai-summary__error-wrap" role="alert">
+                                <p class="merge-ai-summary__error">{mergeAiError}</p>
+                                <template if:true={mergeAiShowErrorActions}>
+                                    <lightning-button label="Try again" variant="neutral" class="slds-m-top_x-small" onclick={handleGenerateMergeAiSummary} disabled={mergeAiLoading}></lightning-button>
+                                </template>
+                            </div>
+                        </template>
+                        <template if:true={mergeAiHasDisplayedSummary}>
+                            <template if:true={mergeAiExpanded}>
+                                <div class="merge-ai-summary__body">
+                                    <template if:true={mergeAiShowReportMeta}>
+                                        <dl class="merge-ai-summary__report-meta">
+                                            <template if:true={mergeAiPanelDisplay.scopeLabel}>
+                                                <div class="merge-ai-summary__meta-row">
+                                                    <dt>Scope</dt>
+                                                    <dd>{mergeAiPanelDisplay.scopeLabel}</dd>
+                                                </div>
+                                            </template>
+                                            <template if:true={mergeAiPanelDisplay.selectionLabel}>
+                                                <div class="merge-ai-summary__meta-row">
+                                                    <dt>Selection</dt>
+                                                    <dd class="merge-ai-summary__wrap">{mergeAiPanelDisplay.selectionLabel}</dd>
+                                                </div>
+                                            </template>
+                                            <template if:true={mergeAiPanelDisplay.provider}>
+                                                <div class="merge-ai-summary__meta-row">
+                                                    <dt>Provider</dt>
+                                                    <dd>{mergeAiPanelDisplay.provider}</dd>
+                                                </div>
+                                            </template>
+                                        </dl>
+                                    </template>
+                                    <template if:true={mergeAiShowContextNotice}>
+                                        <p class="merge-ai-summary__notice" role="status">{mergeAiPanelDisplay.contextLimitationNotice}</p>
+                                    </template>
+                                    <template if:true={mergeAiShowFacts}>
+                                        <ul class="merge-ai-summary__stat-chips" role="list" aria-label="Report statistics">
+                                            <template for:each={mergeAiPanelDisplay.statChips} for:item="chip">
+                                                <li key={chip.key} class="merge-ai-summary__stat-chip"><span class="merge-ai-summary__stat-chip-label">{chip.label}</span><span class="merge-ai-summary__stat-chip-value">{chip.value}</span></li>
+                                            </template>
+                                        </ul>
+                                    </template>
+                                    <template if:true={mergeAiPanelDisplay.showStructured}>
+                                        <div class="merge-ai-summary__report">
+                                            <template for:each={mergeAiPanelDisplay.sectionGroups} for:item="group">
+                                                <template if:true={group.isChangeDetails}>
+                                                    <details key={group.key} class="merge-ai-summary__change-details">
+                                                        <summary class="merge-ai-summary__change-summary">
+                                                            <lightning-icon icon-name={group.icon} size="xx-small" class="merge-ai-summary__section-icon" alternative-text=""></lightning-icon>
+                                                            {group.title}
+                                                        </summary>
+                                                        <div class="merge-ai-summary__change-body">
+                                                            <template for:each={group.sections} for:item="section">
+                                                                <section key={section.key} class={section.sectionClass}>
+                                                                    <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
+                                                                    <div class="merge-ai-summary__section-content">
+                                                                        <template for:each={section.contentBlocks} for:item="block">
+                                                                            <template if:true={block.isParagraph}>
+                                                                                <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                            </template>
+                                                                            <template if:true={block.isList}>
+                                                                                <ul key={block.key} class="merge-ai-summary__list">
+                                                                                    <template for:each={block.items} for:item="item">
+                                                                                        <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                                    </template>
+                                                                                </ul>
+                                                                            </template>
+                                                                        </template>
+                                                                    </div>
+                                                                </section>
+                                                            </template>
+                                                        </div>
+                                                    </details>
+                                                </template>
+                                                <template if:false={group.isChangeDetails}>
+                                                    <template for:each={group.sections} for:item="section">
+                                                        <section key={section.key} class={section.sectionClass}>
+                                                            <h6 class="merge-ai-summary__section-title">
+                                                                <lightning-icon icon-name={section.icon} size="xx-small" class="merge-ai-summary__section-icon" alternative-text=""></lightning-icon>
+                                                                {section.title}
+                                                            </h6>
+                                                            <div class="merge-ai-summary__section-content">
+                                                                <template for:each={section.contentBlocks} for:item="block">
+                                                                    <template if:true={block.isParagraph}>
+                                                                        <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                    </template>
+                                                                    <template if:true={block.isList}>
+                                                                        <ul key={block.key} class="merge-ai-summary__list">
+                                                                            <template for:each={block.items} for:item="item">
+                                                                                <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                            </template>
+                                                                        </ul>
+                                                                    </template>
+                                                                </template>
+                                                            </div>
+                                                        </section>
+                                                    </template>
+                                                </template>
+                                            </template>
+                                        </div>
+                                    </template>
+                                    <template if:true={mergeAiPanelDisplay.showFallback}>
+                                        <p class="merge-ai-summary__fallback-label">Full summary text</p>
+                                        <template for:each={mergeAiPanelDisplay.fallbackContentBlocks} for:item="block">
+                                            <template if:true={block.isParagraph}>
+                                                <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                            </template>
+                                            <template if:true={block.isList}>
+                                                <ul key={block.key} class="merge-ai-summary__list">
+                                                    <template for:each={block.items} for:item="item">
+                                                        <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                    </template>
+                                                </ul>
+                                            </template>
+                                        </template>
+                                    </template>
+                                    <template if:true={mergeAiPanelDisplay.disclaimer}>
+                                        <p class="merge-ai-summary__disclaimer">{mergeAiPanelDisplay.disclaimer}</p>
+                                    </template>
+                                </div>
+                            </template>
+                        </template>
+                    </section>
+                </template>
+
+                <template if:false={isCompletedInspectionMode}>
                 <footer class="apex-merge-footer">
                     <div class="apex-merge-footer-status">
-                        <template if:true={showRevertedStatus}>
-                            <p class="apex-merge-reverted-banner" role="status">
-                                <span class="apex-merge-reverted-badge">{revertedStatusLabel}</span>
-                                <span class="apex-merge-reverted-text">{revertedStatusMessage}</span>
-                            </p>
-                        </template>
-                        <template if:true={showPublishStatus}>
-                            <p class="publish-status-line" role="status">
-                                {publishStatusLabel}
-                            </p>
-                        </template>
                         <p class="apex-merge-footer-hint" id="continue-hint">
                             {footerContinueHint}
                         </p>
                     </div>
+                    <template if:true={showPublishedSuccessActions}>
+                        <section class="git-published-success-card slds-m-top_small" role="status">
+                            <h4 class="git-published-success-card__title">{publicationSuccessSummary.title}</h4>
+                            <p class="git-published-success-card__detail">{publicationSuccessSummary.description}</p>
+                            <dl class="git-published-success-card__meta">
+                                <div class="git-published-success-card__meta-row">
+                                    <dt>Source branch</dt>
+                                    <dd>{publicationSuccessSummary.sourceBranch}</dd>
+                                </div>
+                                <div class="git-published-success-card__meta-row">
+                                    <dt>Commit</dt>
+                                    <dd><code>{publicationSuccessSummary.commitShort}</code></dd>
+                                </div>
+                                <div class="git-published-success-card__meta-row">
+                                    <dt>Changed files</dt>
+                                    <dd>{publicationSuccessSummary.fileCountLabel}</dd>
+                                </div>
+                            </dl>
+                        </section>
+                    </template>
+                    <template if:true={showRevertedStatus}>
+                        <section class="git-published-success-card git-published-success-card_revert slds-m-top_small" role="status">
+                            <h4 class="git-published-success-card__title">{apexRevertedSuccessSummary.title}</h4>
+                            <p class="git-published-success-card__detail">{apexRevertedSuccessSummary.description}</p>
+                            <dl class="git-published-success-card__meta">
+                                <div class="git-published-success-card__meta-row">
+                                    <dt>Source branch</dt>
+                                    <dd>{apexRevertedSuccessSummary.sourceBranch}</dd>
+                                </div>
+                                <div class="git-published-success-card__meta-row">
+                                    <dt>Commit</dt>
+                                    <dd><code>{apexRevertedSuccessSummary.commitShort}</code></dd>
+                                </div>
+                            </dl>
+                        </section>
+                    </template>
                     <div class="apex-merge-footer-actions">
+                        <template if:true={showPublishMergeAction}>
+                            <lightning-button
+                                label="Publish Merge"
+                                variant="brand"
+                                onclick={handlePublishMerge}
+                                disabled={isPublishMergeDisabled}>
+                            </lightning-button>
+                        </template>
+                        <template if:true={showPublishedSuccessActions}>
+                            <lightning-button
+                                label="Review Merged Files"
+                                variant="neutral"
+                                class="slds-m-left_x-small"
+                                onclick={handleOpenPublishedFileReview}>
+                            </lightning-button>
+                        </template>
                         <template if:true={showRevertMergeAction}>
                             <lightning-button
                                 label="Revert Merge"
                                 variant="destructive-text"
-                                class="apex-merge-revert-btn"
+                                class="slds-m-left_x-small apex-merge-revert-btn"
                                 onclick={handleRevertMergeRequest}
                                 disabled={isReverting}>
+                            </lightning-button>
+                        </template>
+                        <template if:true={showRevertedStatus}>
+                            <lightning-button
+                                label="Review Restored Files"
+                                variant="neutral"
+                                class="slds-m-left_x-small"
+                                onclick={handleOpenPublishedFileReview}>
                             </lightning-button>
                         </template>
                         <lightning-button
                             label="Continue to Deployment Review"
                             variant="success"
+                            class="slds-m-left_x-small"
                             onclick={handleContinueToReview}
                             disabled={isContinueDisabled}
                             aria-describedby="continue-hint">
                         </lightning-button>
                     </div>
-                    <template if:true={isPublishing}>
-                        <lightning-spinner
-                            size="small"
-                            alternative-text="Publishing to Source">
-                        </lightning-spinner>
-                    </template>
-                    <template if:true={isSealing}>
-                        <lightning-spinner
-                            size="small"
-                            alternative-text="Sealing manifest">
-                        </lightning-spinner>
-                    </template>
-                    <template if:true={isReverting}>
-                        <lightning-spinner
-                            size="small"
-                            alternative-text="Reverting published merge">
-                        </lightning-spinner>
+                    <template if:true={publishedFileReviewActive}>
+                        <section class={publishedFileReviewRootClass} role="region" aria-label="Published file review">
+                            <header class="git-published-review__header">
+                                <div>
+                                    <h4 class="git-published-review__title">{publishedFileReviewPanelHeading}</h4>
+                                    <p class="git-published-review__subtitle">{publishedFileReviewPanelDetail}</p>
+                                </div>
+                                <lightning-button
+                                    label="Close"
+                                    variant="neutral"
+                                    onclick={handleClosePublishedFileReview}>
+                                </lightning-button>
+                            </header>
+                            <template if:true={publishedFileReviewListLoading}>
+                                <p class="git-published-review__hint">Loading file list…</p>
+                            </template>
+                            <template if:true={publishedFileReviewError}>
+                                <p class="git-published-review__error" role="alert">{publishedFileReviewError}</p>
+                            </template>
+                            <div class="git-published-review__layout">
+                                <aside class="git-published-review__explorer" aria-label="Published files">
+                                    <div class="git-published-review__explorer-head">
+                                        <span>{publishedFileReviewFileCountLabel}</span>
+                                    </div>
+                                    <ul class="git-published-review__file-list" role="listbox">
+                                        <template for:each={publishedFileReviewDecoratedFiles} for:item="file">
+                                            <li key={file.relativePath} class="git-published-review__file-item">
+                                                <button
+                                                    type="button"
+                                                    class={file.rowClass}
+                                                    data-path={file.relativePath}
+                                                    title={file.relativePath}
+                                                    role="option"
+                                                    aria-selected={file.selected}
+                                                    onclick={handleSelectPublishedReviewFile}>
+                                                    <span
+                                                        class="git-published-review__icon"
+                                                        data-icon={file.iconKind}
+                                                        aria-hidden="true"></span>
+                                                    <span class="git-published-review__fname">{file.displayName}</span>
+                                                    <template if:true={file.statusLabel}>
+                                                        <span class={file.statusClass}>{file.statusLabel}</span>
+                                                    </template>
+                                                </button>
+                                            </li>
+                                        </template>
+                                    </ul>
+                                </aside>
+                                <section class="git-published-review__viewer" aria-label="File content">
+                                    <header class="git-published-review__viewer-head">
+                                        <span class="git-published-review__viewer-title">{publishedFileReviewSelectedDisplayName}</span>
+                                        <span class="git-published-review__readonly">Read-only</span>
+                                        <div class="git-published-review__viewer-actions">
+                                            <lightning-button
+                                                label="Theme"
+                                                variant="neutral"
+                                                onclick={handleTogglePublishedReviewCodeTheme}>
+                                            </lightning-button>
+                                            <lightning-button
+                                                label="Copy code"
+                                                variant="neutral"
+                                                class="slds-m-left_x-small"
+                                                onclick={handleCopyPublishedReviewCode}
+                                                disabled={isPublishedFileReviewCopyDisabled}>
+                                            </lightning-button>
+                                        </div>
+                                    </header>
+                                    <template if:true={publishedFileReviewContentLoading}>
+                                        <p class="git-published-review__hint">Loading file content…</p>
+                                    </template>
+                                    <template if:true={publishedFileReviewContentError}>
+                                        <p class="git-published-review__error" role="alert">{publishedFileReviewContentError}</p>
+                                    </template>
+                                    <template if:true={publishedFileReviewTruncated}>
+                                        <p class="git-published-review__truncated" role="status">
+                                            Preview truncated. Copy exports the loaded preview bytes only.
+                                        </p>
+                                    </template>
+                                    <template if:true={publishedFileReviewContentReady}>
+                                        <div class={publishedFileReviewCodeSurfaceClass}>
+                                            <div class="git-published-review__code-scroll">
+                                                <template for:each={publishedFileReviewLineRows} for:item="row">
+                                                    <div key={row.key} class="git-published-review__line">
+                                                        <span class="git-published-review__gutter">{row.lineNumber}</span>
+                                                        <span class="git-published-review__text">{row.lineText}</span>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </div>
+                                    </template>
+                                    <template if:true={showPublishedFileReviewPlaceholder}>
+                                        <p class="git-published-review__placeholder">Select a file to view its Git content.</p>
+                                    </template>
+                                </section>
+                            </div>
+                        </section>
                     </template>
                 </footer>
+                </template>
             </template>
         </div>
+
+        <template if:true={showMajorLoadingOverlay}>
+            <div
+                class="apex-merge-viewport-load"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                aria-busy="true"
+                aria-label={majorLoadingAssistiveLabel}>
+                <div class="apex-merge-viewport-load__scrim" aria-hidden="true"></div>
+                <div class="apex-merge-viewport-load__card">
+                    <lightning-spinner
+                        size="medium"
+                        alternative-text={majorLoadingAssistiveLabel}>
+                    </lightning-spinner>
+                    <p class="apex-merge-viewport-load__message">{majorLoadingMessage}</p>
+                </div>
+            </div>
+        </template>
     </div>
 </template>

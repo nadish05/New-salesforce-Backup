@@ -7,6 +7,13 @@
     padding: 0 1.25rem;
 }
 
+/* Stage 4 LWC merge workspace — use more of the available app content width */
+.page-container.page-container_lwc-merge-active {
+    max-width: min(100%, 100rem);
+    padding-left: 1rem;
+    padding-right: 1rem;
+}
+
 
 /* ════════════════════════════════════════════
    PHASE 1 — GLOBAL WORKSPACE HEADER
@@ -2865,6 +2872,356 @@
     background: #EEF2FF;
     color: var(--brand-blue-light);
     border: 1px solid #E0E7FF;
+}
+
+/* ── Stage 4 Merge preparation premium card (C2-C) — scoped to .merge-prep only ── */
+.merge-prep {
+    --merge-prep-radius: 17px;
+    --merge-prep-duration-hover: 150ms;
+    --merge-prep-duration-select: 190ms;
+    --merge-prep-duration-enter: 200ms;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: var(--merge-prep-radius);
+    box-shadow: 0 1px 2px rgba(3, 45, 96, 0.06), 0 8px 24px rgba(15, 23, 42, 0.06);
+    padding: 1rem 1.1rem 0;
+    animation: merge-prep-enter var(--merge-prep-duration-enter) ease-out both;
+}
+
+@keyframes merge-prep-enter {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.merge-prep__header {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+}
+
+.merge-prep__header-icon {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 12px;
+    background: #eef2ff;
+    border: 1px solid #e0e7ff;
+    --slds-c-icon-color-foreground-default: #465fff;
+}
+
+.merge-prep__header-copy {
+    min-width: 0;
+}
+
+.merge-prep__eyebrow {
+    margin: 0 0 0.2rem;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #64748b;
+}
+
+.merge-prep__title {
+    margin: 0 0 0.3rem;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #172554;
+    line-height: 1.25;
+}
+
+.merge-prep__lead {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: #475569;
+}
+
+.merge-prep__options {
+    display: grid;
+    gap: 0.65rem;
+    margin-bottom: 0.85rem;
+}
+
+.merge-prep__options--single {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.merge-prep__options--single .merge-prep__card {
+    max-width: 22rem;
+}
+
+.merge-prep__options--dual {
+    grid-template-columns: 1fr;
+}
+
+.merge-prep__card {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: start;
+    gap: 0.55rem 0.7rem;
+    padding: 0.75rem 0.8rem;
+    border-radius: 14px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.65) inset;
+    transition:
+        border-color var(--merge-prep-duration-hover) ease,
+        background-color var(--merge-prep-duration-select) ease,
+        box-shadow var(--merge-prep-duration-hover) ease;
+}
+
+.merge-prep__card:hover {
+    border-color: #cbd5e1;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.07);
+}
+
+.merge-prep__card:focus-within {
+    border-color: #0176d3;
+    box-shadow: 0 0 0 2px rgba(1, 118, 211, 0.22);
+}
+
+.merge-prep__card--selected {
+    background: #eef2ff;
+    border-color: #465fff;
+    box-shadow: 0 2px 10px rgba(70, 95, 255, 0.12);
+}
+
+.merge-prep__card--selected.merge-prep__card--apex {
+    border-color: #2563eb;
+}
+
+.merge-prep__card--selected.merge-prep__card--lwc {
+    border-color: #0d9488;
+}
+
+.merge-prep__card-check {
+    padding-top: 0.15rem;
+}
+
+.merge-prep__card-body {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.merge-prep__card-top {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: start;
+    gap: 0.55rem;
+}
+
+.merge-prep__card-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 10px;
+    flex-shrink: 0;
+}
+
+.merge-prep__card-icon--apex {
+    background: #eff6ff;
+    border: 1px solid #dbeafe;
+    --slds-c-icon-color-foreground-default: #2563eb;
+}
+
+.merge-prep__card-icon--lwc {
+    background: #f0fdfa;
+    border: 1px solid #ccfbf1;
+    --slds-c-icon-color-foreground-default: #0d9488;
+}
+
+.merge-prep__card-titles {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.merge-prep__card-heading {
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: #172554;
+    line-height: 1.25;
+}
+
+.merge-prep__badge {
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #64748b;
+    border: 1px solid #e2e8f0;
+    transition:
+        background-color var(--merge-prep-duration-select) ease,
+        color var(--merge-prep-duration-select) ease,
+        border-color var(--merge-prep-duration-select) ease;
+}
+
+.merge-prep__card--selected .merge-prep__badge {
+    background: #ffffff;
+    color: #465fff;
+    border-color: #c7d2fe;
+}
+
+.merge-prep__select-mark {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    opacity: 0;
+    transform: scale(0.85);
+    transition:
+        opacity var(--merge-prep-duration-select) ease,
+        transform var(--merge-prep-duration-select) ease,
+        background-color var(--merge-prep-duration-select) ease,
+        border-color var(--merge-prep-duration-select) ease;
+    --slds-c-icon-color-foreground-default: #ffffff;
+}
+
+.merge-prep__card--selected .merge-prep__select-mark {
+    opacity: 1;
+    transform: scale(1);
+    background: #465fff;
+    border-color: #465fff;
+}
+
+.merge-prep__card--selected.merge-prep__card--apex .merge-prep__select-mark {
+    background: #2563eb;
+    border-color: #2563eb;
+}
+
+.merge-prep__card--selected.merge-prep__card--lwc .merge-prep__select-mark {
+    background: #0d9488;
+    border-color: #0d9488;
+}
+
+.merge-prep__card-desc {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: #475569;
+}
+
+.merge-prep__card-count {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #334155;
+}
+
+.merge-prep__info {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    margin-bottom: 0.85rem;
+    border-radius: 12px;
+    background: #f5f7fb;
+    border: 1px solid #e2e8f0;
+}
+
+.merge-prep__info-icon {
+    flex-shrink: 0;
+    margin-top: 0.1rem;
+    --slds-c-icon-color-foreground-default: #0176d3;
+}
+
+.merge-prep__info-text {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: #475569;
+}
+
+.merge-prep__footer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.85rem 0 1rem;
+    border-top: 1px solid #e2e8f0;
+}
+
+.merge-prep__summary {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: #64748b;
+}
+
+.merge-prep__footer-action {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.merge-prep__primary-btn {
+    --slds-c-button-brand-color-background: #0176d3;
+    --slds-c-button-brand-color-background-hover: #014486;
+    --slds-c-button-brand-color-border: #0176d3;
+    --slds-c-button-brand-color-border-hover: #014486;
+    --slds-c-button-radius-border: 10px;
+}
+
+@media (min-width: 48rem) {
+    .merge-prep {
+        padding: 1.15rem 1.25rem 0;
+    }
+
+    .merge-prep__options--dual {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .merge-prep__options--single .merge-prep__card {
+        max-width: 24rem;
+    }
+
+    .merge-prep__footer {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+    }
+
+    .merge-prep__summary {
+        flex: 1;
+        min-width: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .merge-prep {
+        animation: none;
+    }
+
+    .merge-prep__card,
+    .merge-prep__badge,
+    .merge-prep__select-mark {
+        transition: none;
+    }
 }
 
 /* ── 2. Org comparison panels — VS divider ── */

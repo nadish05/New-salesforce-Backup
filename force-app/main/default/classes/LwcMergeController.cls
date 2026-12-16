@@ -286,7 +286,7 @@ public with sharing class LwcMergeController {
             if (!built.success) {
                 return failureJson(built.errorMessage);
             }
-            return invokeSessionSubresource(
+            String raw = invokeSessionSubresource(
                 comparisonId,
                 deploymentPlanId,
                 lwcMergeSessionId,
@@ -295,6 +295,12 @@ public with sharing class LwcMergeController {
                 LONG_TIMEOUT_MS,
                 true
             );
+            return PublicationRecoveryService.enrichMutationResponseWithIntentOutcome(
+                comparisonId,
+                deploymentPlanId,
+                requestJson,
+                raw
+            );
         } catch (AuraHandledException e) {
             throw e;
         } catch (Exception e) {
@@ -302,6 +308,39 @@ public with sharing class LwcMergeController {
                 'publish',
                 'Unable to process LWC merge publish request.'
             );
+        }
+    }
+
+    @AuraEnabled
+    public static String readLwcMergeSessionForRecovery(
+        Id comparisonId,
+        Id deploymentPlanId,
+        String lwcMergeSessionId,
+        String recoveryVerificationJson
+    ) {
+        try {
+            validatePlanForComparison(comparisonId, deploymentPlanId);
+            Map<String, Object> verification = parseRequestObject(
+                recoveryVerificationJson
+            );
+            if (verification == null || verification.isEmpty()) {
+                return failureJson('recoveryVerificationJson is invalid.');
+            }
+            Map<String, Object> bodyExtras = new Map<String, Object>{
+                'recoveryVerification' => verification
+            };
+            return invokeSessionRead(
+                comparisonId,
+                deploymentPlanId,
+                lwcMergeSessionId,
+                'read',
+                LONG_TIMEOUT_MS,
+                bodyExtras
+            );
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            return failureJson('Unable to read LWC merge session for recovery.');
         }
     }
 
@@ -318,7 +357,7 @@ public with sharing class LwcMergeController {
             if (!built.success) {
                 return failureJson(built.errorMessage);
             }
-            return invokeSessionSubresource(
+            String raw = invokeSessionSubresource(
                 comparisonId,
                 deploymentPlanId,
                 lwcMergeSessionId,
@@ -326,6 +365,12 @@ public with sharing class LwcMergeController {
                 built.body,
                 LONG_TIMEOUT_MS,
                 true
+            );
+            return PublicationRecoveryService.enrichMutationResponseWithIntentOutcome(
+                comparisonId,
+                deploymentPlanId,
+                requestJson,
+                raw
             );
         } catch (AuraHandledException e) {
             throw e;
@@ -578,6 +623,11 @@ public with sharing class LwcMergeController {
             result.body.put('manifestDigest', manifestDigest);
         }
 
+        String salesforceIntentId = stringValue(parsed.get('salesforceIntentId'));
+        if (String.isNotBlank(salesforceIntentId)) {
+            result.body.put('salesforceIntentId', salesforceIntentId);
+        }
+
         result.success = true;
         return result;
     }
@@ -599,6 +649,12 @@ public with sharing class LwcMergeController {
         }
 
         result.body.put('expectedRevision', revision);
+
+        String salesforceIntentId = stringValue(parsed.get('salesforceIntentId'));
+        if (String.isNotBlank(salesforceIntentId)) {
+            result.body.put('salesforceIntentId', salesforceIntentId);
+        }
+
         result.success = true;
         return result;
     }
@@ -1056,7 +1112,13 @@ public with sharing class LwcMergeController {
         Map<String, Object> body = new Map<String, Object>();
         attachCorrelationAndCredentials(comparisonId, deploymentPlanId, body);
         if (contentRequest != null && !contentRequest.isEmpty()) {
-            body.put('contentRequest', contentRequest);
+            if (usesTopLevelSessionReadExtensions(contentRequest)) {
+                for (String key : contentRequest.keySet()) {
+                    body.put(key, contentRequest.get(key));
+                }
+            } else {
+                body.put('contentRequest', contentRequest);
+            }
         }
 
         String encodedSession = EncodingUtil.urlEncode(
@@ -1078,6 +1140,17 @@ public with sharing class LwcMergeController {
     }
 
     @TestVisible
+    private static Boolean usesTopLevelSessionReadExtensions(
+        Map<String, Object> parsed
+    ) {
+        if (parsed == null || parsed.isEmpty()) {
+            return false;
+        }
+        return parsed.containsKey('recoveryVerification')
+            || parsed.containsKey('publishedFileReview')
+            || parsed.containsKey('gitOperationConfirmation');
+    }
+
     private static Map<String, Object> buildSanitizedContentRequest(
         String contentRequestJson
     ) {
@@ -1085,6 +1158,49 @@ public with sharing class LwcMergeController {
             return null;
         }
         Map<String, Object> parsed = parseRequestObject(contentRequestJson);
+        if (parsed == null || parsed.isEmpty()) {
+            return null;
+        }
+
+        if (usesTopLevelSessionReadExtensions(parsed)) {
+            Map<String, Object> extensions = new Map<String, Object>();
+            if (parsed.containsKey('recoveryVerification')) {
+                extensions.put(
+                    'recoveryVerification',
+                    parsed.get('recoveryVerification')
+                );
+            }
+            if (parsed.containsKey('publishedFileReview')) {
+                extensions.put(
+                    'publishedFileReview',
+                    parsed.get('publishedFileReview')
+                );
+            }
+            if (parsed.containsKey('gitOperationConfirmation')) {
+                extensions.put(
+                    'gitOperationConfirmation',
+                    parsed.get('gitOperationConfirmation')
+                );
+            }
+            Object nested = parsed.get('contentRequest');
+            if (nested instanceof Map<String, Object>) {
+                Map<String, Object> sanitizedNested = sanitizeBundleContentRequest(
+                    (Map<String, Object>) nested
+                );
+                if (sanitizedNested != null) {
+                    extensions.put('contentRequest', sanitizedNested);
+                }
+            }
+            return extensions.isEmpty() ? null : extensions;
+        }
+
+        return sanitizeBundleContentRequest(parsed);
+    }
+
+  @TestVisible
+    private static Map<String, Object> sanitizeBundleContentRequest(
+        Map<String, Object> parsed
+    ) {
         if (parsed == null || parsed.isEmpty()) {
             return null;
         }

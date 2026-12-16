@@ -11,17 +11,66 @@ import publishLwcMergeSession from '@salesforce/apex/LwcMergeController.publishL
 import revertLwcMergePublication from '@salesforce/apex/LwcMergeController.revertLwcMergePublication';
 import saveLwcMergeManifest from '@salesforce/apex/DeploymentPlanController.saveLwcMergeManifest';
 import {
+    buildGitOperationConfirmationRequest,
+    buildPublishedFileReviewContentRequest,
+    buildPublishedFileReviewListRequest,
+    extractPublishedFileReviewContent,
+    buildPublicationSuccessSummary,
+    buildPublishedFileLineRows,
+    buildSessionReadExtensionsJson,
+    decoratePublishedFileRows,
+    publishedFileReviewPanelSubtitle,
+    publishedFileReviewPanelTitle,
+    resolvePublishedFileDisplayName,
+    isGitOperationConfirmationAuthoritative,
+    isHistoricalGitWorkspaceResponse,
+    isLwcPublicationDisplaySuccess,
+    isLwcRevertDisplaySuccess,
+    readLwcAffectedPathCount,
+    resolveLwcPreparedSourceCommitSha,
+    MERGE_AI_PANEL_EMPTY_HINT,
+    MERGE_AI_PANEL_LOADING_DETAIL,
+    MERGE_AI_PANEL_LOADING_TITLE,
+    MERGE_AI_PANEL_SUBTITLE,
+    MERGE_AI_SCOPE,
+    MERGE_AI_PROVIDER,
+    MERGE_AI_TARGET,
+    MERGE_KIND,
+    buildLwcMergeAiIndividualOptions,
+    buildLwcMergeAiProposedBundleOptions,
+    buildLwcMergeAiProposedFileOptions,
+    buildLwcMergeAiPublishedFileOptions,
+    bumpMergeAiProposedGeneration,
+    isLwcProposedMergeSealComplete,
+    isMergeAiSummaryEligibleForLwcProposed,
+    isMergeAiSummaryEligibleForLwcReview,
+    lwcBundleProposedMergeAiEligible,
+    lwcFileProposedMergeAiEligible,
+    invalidateMergeAiSummaryState,
+    mergeAiPublicationToken,
+    onMergeAiPublicationBoundariesChanged,
+    onMergeAiSelectionChanged,
+    runMergeAiGeneration,
+    copyMergeAiSummaryText
+} from 'c/gitWorkspaceContract';
+import {
     parseControllerJson,
     extractUserMessage,
     buildBundlePresentationRows,
     buildReadinessBlockers,
+    buildMergeJourneySteps,
+    buildAttentionFileKeyOrder,
+    filterBundleRowsForExplorer,
     STRATEGY_ACCEPT_SOURCE,
     STRATEGY_ACCEPT_DESTINATION,
     DELETION_KIND,
     RESOLUTION_STATUS,
-    formatContentRefSummary
+    formatContentRefSummary,
+    eligibleBundlesSignature
 } from './lwcMergeStageSessionModel';
 import {
+    buildAttentionDeclarationIds,
+    buildDeclarationGroupSections,
     buildDeclarationPresentationRows,
     buildMethodMergeSummary,
     buildSelectedDeclarationDetail
@@ -52,9 +101,40 @@ import {
     buildRevertConfirmLines,
     publicationEligibilityReasonText,
     currentPathsVerified,
-    isHistoricalIdempotentEvidence,
-    buildLwcMergeCompleteEventDetail
+    buildLwcMergeCompleteEventDetail,
+    buildLivePublicationAssessmentEnvelope,
+    hasFreshRemoteVerification,
+    isPublicationConfirmedReverted,
+    resolveAuthoritativePublicationUpdate,
+    shouldShowLivePublicationCompletionBlockers,
+    buildInspectionPersistenceStatusLine,
+    assessSimplifiedGitWorkspacePublication
 } from 'c/lwcMergePublicationModel';
+import {
+    buildLifecyclePresentation,
+    buildTechnicalDetailLines,
+    humanSessionStatusLabel,
+    humanPublishStateLabel,
+    buildStaleGitPinUserLine
+} from './lwcMergeLifecycleModel';
+import {
+    buildMajorLoadingPresentation,
+    buildLocalWorkspaceLoadingPresentation,
+    buildFileContentLoadingMessage,
+    MAJOR_LOAD_MODE
+} from './lwcMergeLoadingModel';
+import {
+    buildContextualToolbarPresentation,
+    buildSecondaryMenuItems,
+    formatCompactWorkspaceSummary
+} from './lwcMergeToolbarModel';
+import {
+    buildRemainingWorkLines,
+    computeGuidedTargetAfterApproval,
+    computeGuidedTargetAfterDeclarationResolution,
+    computeGuidedTargetAfterFileResolution,
+    shouldOfferGuidedNavigation
+} from './lwcMergeGuidedNavigationModel';
 
 const SESSION_EXPIRED_CODES = new Set([
     'LWC_SESSION_EXPIRED',
@@ -64,8 +144,11 @@ const SESSION_EXPIRED_CODES = new Set([
 const STALE_GIT_PIN_CODE = 'LWC_STALE_GIT_PINS';
 const STALE_REVISION_CODE = 'LWC_STALE_REVISION';
 
-const FILE_VIEW_FULL_FILE = 'FULL_FILE';
+const FILE_VIEW_COMPARE = 'COMPARE';
 const FILE_VIEW_METHOD_MERGE = 'METHOD_MERGE';
+const FILE_VIEW_MERGED = 'MERGED_RESULT';
+/** @deprecated alias retained for normalization */
+const FILE_VIEW_FULL_FILE = FILE_VIEW_COMPARE;
 
 export default class LwcMergeStage extends LightningElement {
     _comparisonId;
@@ -81,7 +164,7 @@ export default class LwcMergeStage extends LightningElement {
             return;
         }
         this._comparisonId = value;
-        this._invalidateLocalContext();
+        this._invalidateLocalContext({ comparisonChanged: true });
     }
 
     @api
@@ -94,11 +177,12 @@ export default class LwcMergeStage extends LightningElement {
             return;
         }
         this._deploymentPlanId = value;
-        this._invalidateLocalContext();
+        this._invalidateLocalContext({ planChanged: true });
     }
 
     @api sourceBranch;
     @api destinationBranch;
+    @api destinationOrgId;
 
     /** When true, parent hydration blocked automatic session recreation. */
     @api suppressAutoSessionCreate = false;
@@ -112,7 +196,13 @@ export default class LwcMergeStage extends LightningElement {
     /** Parent lifecycle guard — blocks Git publish/revert during validation or deploy. */
     @api blockGitMutations = false;
 
-  _apexMergeBindingVersion;
+    /** Parent-recorded Salesforce manifest persistence for inspection (historical evidence). */
+    @api inspectionAuthoritativePersistenceKnown = false;
+
+    _apexMergeBindingVersion;
+
+    _lastPublishOperationId = null;
+    _lastPublishOperationAttempt = null;
 
     _eligibleBundles = [];
 
@@ -122,8 +212,12 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     set eligibleBundles(value) {
-        this._eligibleBundles = Array.isArray(value) ? value : [];
-        this._invalidateLocalContext();
+        const next = Array.isArray(value) ? value : [];
+        if (eligibleBundlesSignature(next) === eligibleBundlesSignature(this._eligibleBundles)) {
+            return;
+        }
+        this._eligibleBundles = next;
+        this._invalidateLocalContext({ bundlesChanged: true });
     }
 
     @track bundleRows = [];
@@ -134,7 +228,7 @@ export default class LwcMergeStage extends LightningElement {
     @track sessionError;
     @track selectedFileKey;
     @track selectedDeclarationId;
-    @track selectedFileViewMode = FILE_VIEW_FULL_FILE;
+    @track selectedFileViewMode = FILE_VIEW_COMPARE;
     @track liveRegionMessage;
     @track isLoadingFileContent = false;
     @track fileContentError = null;
@@ -158,20 +252,74 @@ export default class LwcMergeStage extends LightningElement {
     @track sessionPublicationPublic = null;
     @track publishBlockedMessage = null;
     @track publicationUncertainMessage = null;
+    @track gitWorkspacePublicationReady = false;
+    @track authoritativeGitWorkspaceStatus = null;
+    @track preparedSourceCommitSha = null;
+    @track publishedPathCount = null;
+    @track publishedFileReviewActive = false;
+    @track publishedFileReviewTarget = 'PUBLISH';
+    @track publishedFileReviewFiles = [];
+    @track publishedFileReviewError = null;
+    @track publishedFileReviewListLoading = false;
+    @track publishedFileReviewContentLoading = false;
+    @track publishedFileReviewContentError = null;
+    @track publishedFileReviewContent = null;
+    @track publishedFileReviewRawContent = null;
+    @track publishedFileReviewTruncated = false;
+    @track publishedFileReviewContentReady = false;
+    @track publishedFileReviewSelectedPath = null;
+    @track publishedFileReviewCodeTheme = 'dark';
+    _publishedFileReviewContentSeq = 0;
+    @track mergeAiScope = MERGE_AI_SCOPE.OVERALL;
+    @track mergeAiProvider = MERGE_AI_PROVIDER.GEMINI;
+    @track mergeAiIndividualId = null;
+    @track mergeAiLoading = false;
+    @track mergeAiError = null;
+    @track mergeAiExpanded = true;
+    @track mergeAiDisplayedKey = null;
+    @track mergeAiDisplay = null;
+    @track mergeAiCache = {};
+    @track mergeAiFileBundleId = null;
+    @track mergeAiFileRelativePath = null;
+    mergeAiBoundaryToken = null;
+    mergeAiProposedGenerationId = 0;
+    _mergeAiRequestSeq = 0;
+    _mergeAiLastSessionRevision = null;
     @track persistState = 'none';
     @track persistError = null;
     @track publishConfirmVisible = false;
     @track revertConfirmVisible = false;
     @track completionEmitted = false;
+    @track explorerAttentionFilter = false;
+    @track technicalDetailsExpanded = false;
+    @track compareBaseExpanded = false;
+    @track compareFullSidesExpanded = false;
+    @track autoResolvedDeclarationsExpanded = false;
+    @track otherResolvedDeclarationsExpanded = false;
+    @track declarationBaseExpanded = false;
+    @track autoAdvanceToNextIssue = true;
+    @track confirmDialogTechnicalExpanded = false;
 
     lwcMergeSessionId;
+    _guidedNavigationSeq = 0;
+    _confirmDialogFocused = false;
+    _confirmDialogReturnTarget = null;
     _sessionBundles = [];
     _contextToken = 0;
     _sessionInitPromise = null;
     _mutationInFlight = false;
     _persistInFlight = false;
     _completionContextKey = null;
+    _gitMutationPendingDispatched = false;
     _fileContentRequestSeq = 0;
+    _sessionSurfaceReadSeq = 0;
+    _sessionBootstrapSeq = 0;
+    _gitOperationSeq = 0;
+    _activeGitOperationSeq = null;
+    _revertOperationSeq = null;
+    _persistOperationSeq = null;
+    _pendingGitMutationOpSeq = null;
+    _pendingGitMutationOperation = null;
     _activeFileContentDescriptor = null;
     _lastContentLoadedFileKey = null;
 
@@ -202,6 +350,18 @@ export default class LwcMergeStage extends LightningElement {
         }
     }
 
+    disconnectedCallback() {
+        if (
+            this._gitMutationPendingDispatched &&
+            this._mutationInFlight !== true &&
+            this._persistInFlight !== true
+        ) {
+            this._releaseParentGitMutationPending('component_disconnected');
+        }
+        invalidateMergeAiSummaryState(this, { clearCache: true });
+        this._dispatchWorkspaceEvidenceSnapshot();
+    }
+
     get hasEligibleBundles() {
         return this._eligibleBundles.length > 0;
     }
@@ -220,6 +380,574 @@ export default class LwcMergeStage extends LightningElement {
         return `Source: ${source} → Destination: ${dest}`;
     }
 
+    get workspaceSubtitle() {
+        if (this.inspectionMode === true) {
+            return 'Historical workspace — inspect merge evidence and file snapshots.';
+        }
+        return 'Review and combine component changes.';
+    }
+
+    get mergeWorkspaceTitle() {
+        if (this.inspectionMode === true) {
+            return 'Viewing completed merge';
+        }
+        return 'LWC Bundle Merge';
+    }
+
+    get sourceBranchLabel() {
+        return this.sourceBranch || '—';
+    }
+
+    get destinationBranchLabel() {
+        return this.destinationBranch || '—';
+    }
+
+    get humanMergeStatusLabel() {
+        return this.lifecyclePresentation.title;
+    }
+
+    get lifecyclePresentation() {
+        const pub = this.publicationDisplay;
+        const changed =
+            pub?.changedPathCount ??
+            (Array.isArray(pub?.changedPaths) ? pub.changedPaths.length : null) ??
+            this.sealedManifest?.changedPathCount;
+        return buildLifecyclePresentation({
+            isCreatingSession: this.isCreatingSession,
+            inspectionMode: this.inspectionMode === true,
+            inspectionSessionBlocked: this.isInspectionSessionBlocked,
+            sessionExpired: this.sessionExpired,
+            hasSession: this.hasSession,
+            hasPreview: this.hasPreview,
+            isPublishing: this.isPublishing,
+            isReverting: this.isReverting,
+            isPersisting: this.isPersisting,
+            isSealing: this.isSealing,
+            reverted: isPublicationConfirmedReverted(this.livePublication),
+            publicationUncertainMessage: this.publicationUncertainMessage,
+            uncertainIsRevert:
+                pub?.revertState === REVERT_STATE.REVERT_OUTCOME_UNKNOWN,
+            showMergeCompleted: this.showMergeCompleted,
+            publishState: pub?.publishState,
+            persistState: this.persistState,
+            persistError: this.persistError,
+            showPublishPersistenceRetry: this.showPublishPersistenceRetry,
+            readyToSeal: this.readiness?.readyToSeal === true,
+            sealed: this.isSessionSealed,
+            publishBlockedMessage: this.humanPublishBlockedMessage,
+            publishActionEligible: this.publishActionEligible,
+            unresolvedConflicts: this.summaryCounts.unresolved,
+            pendingApprovals: this.summaryCounts.approvals,
+            hasReadinessBlockers: this.hasReadinessBlockers,
+            workspacePrimaryActionLabel: null,
+            sourceBranch: this.sourceBranch,
+            bundleCount: this.bundleRows.length,
+            changedPathCount: changed,
+            noChangesPublish: pub?.publishState === PUBLISH_STATE.NO_CHANGES
+        });
+    }
+
+    get lifecycleCardClass() {
+        const tone = this.lifecyclePresentation.tone || 'neutral';
+        return `lwc-lifecycle-card lwc-lifecycle-card_${tone}`;
+    }
+
+    get lifecycleStripClass() {
+        return `${this.lifecycleCardClass} lwc-lifecycle-strip`;
+    }
+
+    get showRemainingWorkInHeader() {
+        return this.showRemainingWorkSummary;
+    }
+
+    get publishActionEligible() {
+        return (
+            this.isSessionSealed &&
+            !this.isPublishDisabled &&
+            !this.showMergeCompleted &&
+            !isPublicationConfirmedReverted(this.livePublication) &&
+            !this.publicationUncertainMessage &&
+            !this.publishBlockedMessage
+        );
+    }
+
+    get humanPublishBlockedMessage() {
+        if (!this.publishBlockedMessage) {
+            return null;
+        }
+        if (
+            String(this.publishBlockedMessage).toLowerCase().includes('pin') ||
+            String(this.publishBlockedMessage).includes('STALE')
+        ) {
+            return buildStaleGitPinUserLine(this.publishBlockedMessage);
+        }
+        return this.publishBlockedMessage;
+    }
+
+    get showFooterDiagnosticLines() {
+        return !this.lifecyclePresentation.hideFooterDiagnostics;
+    }
+
+    get showInspectionPersistenceFooter() {
+        return (
+            this.inspectionMode === true &&
+            Boolean(this.persistenceStatusLine) &&
+            this.lifecyclePresentation.hideFooterDiagnostics
+        );
+    }
+
+    get showHistoricalContentBanner() {
+        return Boolean(
+            this.fileContentPresentation?.historicalSnapshotMessage
+        );
+    }
+
+    get historicalContentBannerMessage() {
+        return this.fileContentPresentation?.historicalSnapshotMessage || '';
+    }
+
+    get technicalDetailLines() {
+        const pub = this.publicationDisplay;
+        const identity = extractManifestIdentity(this.sealedManifest);
+        return buildTechnicalDetailLines({
+            sessionId: this.lwcMergeSessionId,
+            revision: this.sessionRevision,
+            sessionStatus: this.sessionStatus,
+            sealed: this.isSessionSealed,
+            mergeCompleted: this.showMergeCompleted,
+            publishActionEligible: this.publishActionEligible,
+            publishBlockedMessage: this.publishBlockedMessage,
+            reverted: isPublicationConfirmedReverted(this.livePublication),
+            previewIdentity: this.previewIdentity,
+            manifestId: identity.lwcManifestId,
+            integrityDigest:
+                identity.integrityDigest || this.sealedIntegrityDigest,
+            publicationId: pub?.publicationId || pub?.lwcMergePublicationId,
+            publishState: pub?.publishState,
+            publishedCommitSha: pub?.publishedCommitSha,
+            revertState: pub?.revertState,
+            revertCommitSha: pub?.revertCommitSha,
+            verificationScope: pub?.verificationScope,
+            pathsVerified: pub ? currentPathsVerified(pub) : null,
+            freshRemoteVerification: pub?.freshRemoteVerification,
+            destinationPinDriftStatus: pub?.destinationPinDrift?.status,
+            persistState: this.persistState,
+            persistError: this.persistError,
+            publicationUncertainMessage: this.publicationUncertainMessage
+        });
+    }
+
+    get compactSummaryLine() {
+        const { files, unresolved, approvals } = this.summaryCounts;
+        return formatCompactWorkspaceSummary({
+            bundles: this.bundleRows.length,
+            files,
+            unresolved,
+            approvals
+        });
+    }
+
+    get secondaryMenuItems() {
+        if (!this.hasEligibleBundles) {
+            return [];
+        }
+        return buildSecondaryMenuItems({
+            showRefresh: this.hasPreview || this.hasSession,
+            refreshDisabled: this.isPreviewDisabled,
+            showRecreate: this.showToolbarRecreateButton,
+            recreateDisabled: this.isRecreateSessionDisabled,
+            showSealInMenu: this.showToolbarSealButton,
+            sealDisabled: this.isSealDisabled,
+            showPublishInMenu: this.showToolbarPublishButton,
+            publishDisabled: this.isPublishDisabled,
+            showTechnicalDetails: true,
+            technicalDetailsExpanded: this.technicalDetailsExpanded === true
+        });
+    }
+
+    get contextualToolbarPresentation() {
+        const { unresolved, approvals } = this.summaryCounts;
+        return buildContextualToolbarPresentation({
+            inspectionMode: this.inspectionMode === true,
+            primaryKey: this.workspacePrimaryActionKey,
+            hasPreview: this.hasPreview,
+            unresolved,
+            approvals,
+            showInlineRetryPersist: this.showToolbarRetryPersistButton,
+            secondaryMenuItems: this.secondaryMenuItems
+        });
+    }
+
+    get showContextualIssueSummary() {
+        return this.contextualToolbarPresentation.showIssueSummary === true;
+    }
+
+    get contextualIssueSummaryText() {
+        return this.contextualToolbarPresentation.issueSummaryText;
+    }
+
+    get showContextualInlineRevert() {
+        return (
+            this.showWorkspaceGitActions === true &&
+            (this.isSessionSealed || this.inspectionMode === true)
+        );
+    }
+
+    get showContextualInlineRetryPersist() {
+        return this.contextualToolbarPresentation.showInlineRetryPersist === true;
+    }
+
+    get showSecondaryActionsMenu() {
+        return this.contextualToolbarPresentation.showSecondaryMenu === true;
+    }
+
+    get showWorkspacePrimaryButton() {
+        if (this.inspectionMode !== true) {
+            return this.workspacePrimaryActionKey !== 'none';
+        }
+        return (
+            this.workspacePrimaryActionKey === 'recreate' ||
+            this.workspacePrimaryActionKey === 'retry_persist'
+        );
+    }
+
+    get showGuidedNavigationToggle() {
+        return shouldOfferGuidedNavigation({
+            inspectionMode: this.inspectionMode === true,
+            hasPreview: this.hasPreview,
+            sessionExpired: this.sessionExpired,
+            isLifecycleBusy: this.isLifecycleBusy
+        });
+    }
+
+    get remainingWorkLines() {
+        const requirements = this.readiness?.requirements;
+        const serverDecisionsComplete =
+            this.readiness?.readyToSeal === true &&
+            requirements &&
+            (requirements.unresolvedFiles || 0) === 0 &&
+            (requirements.missingScopeApprovals || 0) === 0 &&
+            (requirements.missingDeletionApprovals || 0) === 0;
+
+        if (serverDecisionsComplete) {
+            return buildRemainingWorkLines({
+                attentionFileCount: 0,
+                attentionDeclarationCount: 0,
+                pendingApprovalCount: 0,
+                readyToSeal: true,
+                hasPreview: this.hasPreview
+            });
+        }
+
+        return buildRemainingWorkLines({
+            attentionFileCount: this.attentionFileKeys.length,
+            attentionDeclarationCount:
+                this.showMethodWorkspacePanel &&
+                this.selectedFileKey &&
+                this.attentionDeclarationIds.length,
+            pendingApprovalCount: this.summaryCounts.approvals,
+            readyToSeal: this.readiness?.readyToSeal === true,
+            hasPreview: this.hasPreview
+        });
+    }
+
+    get showRemainingWorkSummary() {
+        return this.hasPreview && this.remainingWorkLines.length > 0;
+    }
+
+    get showViewportConfirmDialog() {
+        return (
+            (this.publishConfirmVisible === true ||
+                this.revertConfirmVisible === true) &&
+            this.showMajorLoadingOverlay !== true
+        );
+    }
+
+    get isPublishConfirmDialogActive() {
+        return this.publishConfirmVisible === true;
+    }
+
+    get isRevertConfirmDialogActive() {
+        return this.revertConfirmVisible === true;
+    }
+
+    get confirmDialogTitle() {
+        if (this.isPublishConfirmDialogActive) {
+            return 'Confirm Git publication';
+        }
+        if (this.isRevertConfirmDialogActive) {
+            return 'Confirm Git publication revert';
+        }
+        return 'Confirm action';
+    }
+
+    get confirmDialogPrimaryLabel() {
+        return this.isRevertConfirmDialogActive
+            ? 'Confirm revert'
+            : 'Confirm publish';
+    }
+
+    get confirmDialogPrimaryVariant() {
+        return this.isRevertConfirmDialogActive ? 'destructive' : 'brand';
+    }
+
+    get guidedNavigationToggleClass() {
+        const base = 'lwc-guided-nav-toggle';
+        return this.autoAdvanceToNextIssue === true
+            ? `${base} lwc-guided-nav-toggle_active`
+            : base;
+    }
+
+    renderedCallback() {
+        if (this.showViewportConfirmDialog && !this._confirmDialogFocused) {
+            const cancelButton = this.template.querySelector(
+                '[data-confirm-dialog-cancel]'
+            );
+            if (cancelButton && typeof cancelButton.focus === 'function') {
+                cancelButton.focus();
+                this._confirmDialogFocused = true;
+            }
+        }
+        if (!this.showViewportConfirmDialog) {
+            this._confirmDialogFocused = false;
+        }
+    }
+
+    get showDeclarationTechnicalIds() {
+        return this.technicalDetailsExpanded === true;
+    }
+
+    get selectedDeclarationSourcePaneClass() {
+        const side = this.selectedDeclaration?.selectedSide;
+        const base = 'lwc-decl-compare-pane';
+        return side === 'SOURCE' || side === 'ACCEPT_SOURCE'
+            ? `${base} lwc-decl-compare-pane_selected`
+            : base;
+    }
+
+    get selectedDeclarationDestinationPaneClass() {
+        const side = this.selectedDeclaration?.selectedSide;
+        const base = 'lwc-decl-compare-pane';
+        return side === 'DESTINATION' ||
+            side === 'ACCEPT_DESTINATION' ||
+            side === 'DEST'
+            ? `${base} lwc-decl-compare-pane_selected`
+            : base;
+    }
+
+    get mergeJourneySteps() {
+        return buildMergeJourneySteps({
+            hasPreview: this.hasPreview,
+            readyToSeal: this.readiness?.readyToSeal === true,
+            sealed: this.isSessionSealed,
+            mergeCompleted: this.showMergeCompleted,
+            reverted: isPublicationConfirmedReverted(this.livePublication),
+            uncertain: Boolean(this.publicationUncertainMessage),
+            pendingApprovals: this.summaryCounts.approvals,
+            unresolvedConflicts: this.summaryCounts.unresolved
+        });
+    }
+
+    get mergeJourneyProgressCaption() {
+        const steps = this.mergeJourneySteps;
+        if (!steps?.length) {
+            return '';
+        }
+        const currentIndex = steps.findIndex((step) => step.status === 'current');
+        const position =
+            currentIndex >= 0
+                ? currentIndex + 1
+                : steps.filter((step) => step.isComplete).length || 1;
+        return `Step ${position} of ${steps.length}`;
+    }
+
+    get technicalDetailsSummary() {
+        if (!this.hasSession) {
+            return 'Session not created';
+        }
+        const revision =
+            this.sessionRevision != null ? `rev ${this.sessionRevision}` : 'rev —';
+        const human = humanSessionStatusLabel(this.sessionStatus, {
+            sealed: this.isSessionSealed,
+            readyToPublish: this.publishActionEligible,
+            publishBlocked: Boolean(this.publishBlockedMessage),
+            reverted: isPublicationConfirmedReverted(this.livePublication),
+            mergeCompleted: this.showMergeCompleted
+        });
+        const technical = this.sessionStatus || 'UNKNOWN';
+        return `${revision} · ${human} (${technical})`;
+    }
+
+    get technicalDetailsExpandedIcon() {
+        return 'utility:chevronright';
+    }
+
+    get explorerBundleRows() {
+        return filterBundleRowsForExplorer(
+            this.bundleRows,
+            this.explorerAttentionFilter === true
+        );
+    }
+
+    get isAttentionFilterActive() {
+        return this.explorerAttentionFilter === true;
+    }
+
+    get attentionFilterAllClass() {
+        return this.explorerAttentionFilter
+            ? 'lwc-explorer-filter-btn'
+            : 'lwc-explorer-filter-btn lwc-explorer-filter-btn_active';
+    }
+
+    get attentionFilterNeedsClass() {
+        return this.explorerAttentionFilter
+            ? 'lwc-explorer-filter-btn lwc-explorer-filter-btn_active'
+            : 'lwc-explorer-filter-btn';
+    }
+
+    get showAttentionFilterEmpty() {
+        return (
+            this.explorerAttentionFilter === true &&
+            this.hasPreview &&
+            this.explorerBundleRows.length === 0
+        );
+    }
+
+    get attentionFileKeys() {
+        return buildAttentionFileKeyOrder(this.bundleRows);
+    }
+
+    get canNavigateIssues() {
+        return this.attentionFileKeys.length > 0;
+    }
+
+    get isIssueNavigationDisabled() {
+        if (!this.canNavigateIssues) {
+            return true;
+        }
+        if (this.attentionFileKeys.length === 1) {
+            return this.attentionFileKeys[0] === this.selectedFileKey;
+        }
+        return this.attentionFileKeys.length < 2;
+    }
+
+    get showFileIssuePrevNextButtons() {
+        return this.attentionFileKeys.length > 1;
+    }
+
+    get showToolbarSealButton() {
+        return (
+            !this.inspectionMode &&
+            this.showWorkspaceGitActions &&
+            this.workspacePrimaryActionKey !== 'seal'
+        );
+    }
+
+    get showToolbarPublishButton() {
+        return (
+            !this.inspectionMode &&
+            this.showWorkspaceGitActions &&
+            this.workspacePrimaryActionKey !== 'publish'
+        );
+    }
+
+    get showToolbarRecreateButton() {
+        return this.workspacePrimaryActionKey !== 'recreate';
+    }
+
+    get showToolbarRetryPersistButton() {
+        return (
+            this.showPublishPersistenceRetry &&
+            this.workspacePrimaryActionKey !== 'retry_persist'
+        );
+    }
+
+    get workspacePrimaryActionKey() {
+        if (this.inspectionMode === true) {
+            if (
+                isPublicationConfirmedReverted(this.livePublication) &&
+                !this.isRecreateSessionDisabled
+            ) {
+                return 'recreate';
+            }
+            if (this.showPublishPersistenceRetry) {
+                return 'retry_persist';
+            }
+            return 'none';
+        }
+        if (!this.hasPreview) {
+            return 'preview';
+        }
+        if (this.canSeal) {
+            return 'seal';
+        }
+        if (this.isSessionSealed && !this.isPublishDisabled) {
+            return 'publish';
+        }
+        if (this.showPublishPersistenceRetry) {
+            return 'retry_persist';
+        }
+        const resolveComplete =
+            this.readiness?.readyToSeal === true &&
+            this.summaryCounts.unresolved === 0 &&
+            this.summaryCounts.approvals === 0;
+        if (!resolveComplete && this.canNavigateIssues) {
+            return 'next_issue';
+        }
+        if (
+            isPublicationConfirmedReverted(this.livePublication) &&
+            !this.isRecreateSessionDisabled
+        ) {
+            return 'recreate';
+        }
+        if (this.canNavigateIssues) {
+            return 'next_issue';
+        }
+        return 'none';
+    }
+
+    get workspacePrimaryActionLabel() {
+        switch (this.workspacePrimaryActionKey) {
+            case 'preview':
+                return 'Generate bundle preview';
+            case 'next_issue':
+                return 'Next issue';
+            case 'seal':
+                return 'Finalize merge';
+            case 'publish':
+                return 'Publish to source branch';
+            case 'retry_persist':
+                return 'Retry Salesforce persistence';
+            case 'recreate':
+                return 'Recreate session';
+            default:
+                return 'Review merge workspace';
+        }
+    }
+
+    get isWorkspacePrimaryDisabled() {
+        switch (this.workspacePrimaryActionKey) {
+            case 'preview':
+                return this.isPreviewDisabled;
+            case 'next_issue':
+                return this.isIssueNavigationDisabled;
+            case 'seal':
+                return this.isSealDisabled;
+            case 'publish':
+                return this.isPublishDisabled;
+            case 'retry_persist':
+                return this.isRetryPersistDisabled;
+            case 'recreate':
+                return this.isRecreateSessionDisabled;
+            default:
+                return true;
+        }
+    }
+
+    get showWorkspaceGitActions() {
+        return this.hasPreview || this.isSessionSealed;
+    }
+
     get sessionMetaLine() {
         if (!this.hasSession) {
             return 'Session not created yet.';
@@ -232,14 +960,14 @@ export default class LwcMergeStage extends LightningElement {
 
     get readinessLabel() {
         if (!this.readiness) {
-            return 'Generate a preview to load server readiness.';
+            return 'Generate a preview to assess readiness.';
         }
         if (this.isSessionSealed) {
-            return 'Session is sealed; resolve publish or revert controls below.';
+            return 'Merge finalized — use publication or recovery actions when eligible.';
         }
         return this.readiness.readyToSeal === true
-            ? 'Server reports ready to seal.'
-            : 'Server reports additional work before seal.';
+            ? 'Ready to finalize (server confirmed).'
+            : 'Additional decisions required before finalize.';
     }
 
     get isSessionSealed() {
@@ -271,44 +999,58 @@ export default class LwcMergeStage extends LightningElement {
             destinationBranch: this.destinationBranch,
             sealedManifest: this.sealedManifest,
             bundleCount: this.bundleRows.length,
+            fileCount: this.summaryCounts.files,
             changedPathCount: changed,
             integrityDigest: this.sealedIntegrityDigest
         });
     }
 
+    get publicationConfirmSummaryLines() {
+        return (this.publicationConfirmLines || []).filter(
+            (line) => !line.startsWith('Sealed manifest')
+        );
+    }
+
+    get publicationConfirmTechnicalLines() {
+        return (this.publicationConfirmLines || []).filter((line) =>
+            line.startsWith('Sealed manifest')
+        );
+    }
+
+    get showConfirmDialogTechnicalDisclosure() {
+        return (
+            this.isPublishConfirmDialogActive === true &&
+            this.publicationConfirmTechnicalLines.length > 0
+        );
+    }
+
     get revertConfirmLines() {
-        return buildRevertConfirmLines();
+        return buildRevertConfirmLines({ sourceBranch: this.sourceBranch });
     }
 
     get publishEligibilityAssessment() {
         if (!this.livePublication) {
             return { eligible: false, reasons: ['missing_publication'] };
         }
+        const envelope = buildLivePublicationAssessmentEnvelope(
+            this.livePublication,
+            this.lwcMergeSessionId
+        );
         return assessLivePublishCompletionEligibility(
-            {
-                success: true,
-                idempotent: this.livePublication.idempotent === true,
-                publication: this.livePublication
-            },
-            this._liveCompletionAssessmentOptions()
+            envelope,
+            this._liveCompletionAssessmentOptions(envelope)
         );
     }
 
     get publicationStatusLabel() {
         const pub = this.publicationDisplay;
         if (!pub) {
-            return 'Not published';
+            return humanPublishStateLabel(PUBLISH_STATE.NOT_PUBLISHED);
         }
-        const parts = [
-            `Publish: ${pub.publishState || PUBLISH_STATE.NOT_PUBLISHED}`
-        ];
-        if (pub.revertState && pub.revertState !== REVERT_STATE.NOT_REVERTED) {
-            parts.push(`Revert: ${pub.revertState}`);
+        if (isPublicationConfirmedReverted(pub)) {
+            return humanPublishStateLabel(pub.publishState, { reverted: true });
         }
-        if (pub.publishedCommitSha) {
-            parts.push(`Commit ${pub.publishedCommitSha}`);
-        }
-        return parts.join(' · ');
+        return humanPublishStateLabel(pub.publishState, { reverted: false });
     }
 
     get verificationStatusLine() {
@@ -326,6 +1068,15 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     get persistenceStatusLine() {
+        const inspectionLine = buildInspectionPersistenceStatusLine({
+            inspectionMode: this.inspectionMode,
+            persistState: this.persistState,
+            authoritativePersistenceKnown:
+                this.inspectionAuthoritativePersistenceKnown === true
+        });
+        if (inspectionLine) {
+            return inspectionLine;
+        }
         if (this.persistState === 'success') {
             return 'Salesforce manifest persistence succeeded.';
         }
@@ -347,12 +1098,376 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     get showMergeCompleted() {
-        return this.completionEmitted && this.persistState === 'success';
+        if (isPublicationConfirmedReverted(this.livePublication)) {
+            return false;
+        }
+        return (
+            this.gitWorkspacePublicationReady === true &&
+            this.persistState === 'success'
+        );
+    }
+
+    get showPublishedSuccessActions() {
+        return this.showMergeCompleted && this.inspectionMode !== true;
+    }
+
+    get showRevertedReviewActions() {
+        return (
+            isPublicationConfirmedReverted(this.livePublication) &&
+            this.inspectionMode !== true
+        );
+    }
+
+    get publishedSuccessCommitShort() {
+        const sha = this.preparedSourceCommitSha || this.publicationDisplay?.publishedCommitSha;
+        if (!sha) {
+            return '—';
+        }
+        return String(sha).slice(0, 7);
+    }
+
+    get publishedSuccessPathCountLabel() {
+        if (typeof this.publishedPathCount === 'number') {
+            return String(this.publishedPathCount);
+        }
+        return '—';
+    }
+
+    get publicationSuccessSummary() {
+        return buildPublicationSuccessSummary({
+            sourceBranch: this.sourceBranchLabel,
+            commitSha: this.preparedSourceCommitSha,
+            fileCount:
+                typeof this.publishedPathCount === 'number'
+                    ? this.publishedPathCount
+                    : this.publishedFileReviewFiles.length || null,
+            target: 'PUBLISH'
+        });
+    }
+
+    get revertedPublicationSuccessSummary() {
+        const revertSha =
+            this.livePublication?.revertCommitSha ||
+            this.publicationDisplay?.revertCommitSha ||
+            null;
+        return buildPublicationSuccessSummary({
+            sourceBranch: this.sourceBranchLabel,
+            commitSha: revertSha,
+            fileCount: this.publishedFileReviewFiles.length || null,
+            target: 'REVERT'
+        });
+    }
+
+    get publishedFileReviewPanelHeading() {
+        return publishedFileReviewPanelTitle(this.publishedFileReviewTarget);
+    }
+
+    get publishedFileReviewPanelDetail() {
+        return publishedFileReviewPanelSubtitle(this.publishedFileReviewTarget);
+    }
+
+    get publishedFileReviewDecoratedFiles() {
+        return decoratePublishedFileRows(
+            this.publishedFileReviewFiles,
+            this.publishedFileReviewSelectedPath
+        );
+    }
+
+    get publishedFileReviewFileCountLabel() {
+        const count = this.publishedFileReviewFiles.length;
+        return `${count} file${count === 1 ? '' : 's'}`;
+    }
+
+    get publishedFileReviewSelectedDisplayName() {
+        return (
+            resolvePublishedFileDisplayName(
+                this.publishedFileReviewSelectedPath
+            ) || 'Select a file'
+        );
+    }
+
+    get publishedFileReviewLineRows() {
+        return buildPublishedFileLineRows(this.publishedFileReviewContent);
+    }
+
+    get publishedFileReviewCodeSurfaceClass() {
+        const theme =
+            this.publishedFileReviewCodeTheme === 'light' ? 'light' : 'dark';
+        return `git-published-review__code-surface git-published-review__code-surface_${theme}`;
+    }
+
+    get publishedFileReviewRootClass() {
+        return 'git-published-review';
+    }
+
+    get isPublishedFileReviewCopyDisabled() {
+        return !this.publishedFileReviewContentReady;
+    }
+
+    get showPublishedFileReviewPlaceholder() {
+        return (
+            !this.publishedFileReviewContentReady &&
+            !this.publishedFileReviewContentLoading &&
+            !this.publishedFileReviewContentError
+        );
+    }
+
+    get mergeAiAuthoritativeCommitSha() {
+        return (
+            this.preparedSourceCommitSha ||
+            this.publicationDisplay?.publishedCommitSha ||
+            null
+        );
+    }
+
+    get showMergeAiPublishedPanel() {
+        return isMergeAiSummaryEligibleForLwcReview({
+            publishedFileReviewActive: this.publishedFileReviewActive,
+            publishedFileReviewTarget: this.publishedFileReviewTarget,
+            publicationEligible: this.showPublishedSuccessActions,
+            commitSha: this.mergeAiAuthoritativeCommitSha
+        });
+    }
+
+    get _lwcProposedMergeOperationInFlight() {
+        return (
+            this.isSealing ||
+            this.isPublishing ||
+            this.isReverting ||
+            this._mutationInFlight
+        );
+    }
+
+    get lwcProposedMergeSealedSuccessfully() {
+        return isLwcProposedMergeSealComplete({
+            sessionSealed: this.isSessionSealed,
+            hasPreview: this.hasPreview,
+            mergeOperationInFlight: this._lwcProposedMergeOperationInFlight,
+            publishActionEligible: this.publishActionEligible
+        });
+    }
+
+    get showMergeAiProposedPanel() {
+        return isMergeAiSummaryEligibleForLwcProposed({
+            lwcMergeSessionId: this.lwcMergeSessionId,
+            sessionReverted: isPublicationConfirmedReverted(this.livePublication),
+            mergeCompleted: this.showMergeCompleted,
+            mergeSealedSuccessfully: this.lwcProposedMergeSealedSuccessfully,
+            mergeOperationInFlight: this._lwcProposedMergeOperationInFlight
+        });
+    }
+
+    get mergeAiActiveTarget() {
+        return MERGE_AI_TARGET.PROPOSED;
+    }
+
+    get mergeAiPanelSubtitle() {
+        return MERGE_AI_PANEL_SUBTITLE;
+    }
+
+    get mergeAiLoadingTitle() {
+        return MERGE_AI_PANEL_LOADING_TITLE;
+    }
+
+    get mergeAiLoadingDetail() {
+        return MERGE_AI_PANEL_LOADING_DETAIL;
+    }
+
+    get mergeAiEmptyStateHint() {
+        return MERGE_AI_PANEL_EMPTY_HINT;
+    }
+
+    get mergeAiShowEmptyHint() {
+        return (
+            !this.mergeAiHasDisplayedSummary &&
+            !this.mergeAiLoading &&
+            !this.mergeAiError
+        );
+    }
+
+    get mergeAiScopeUserLabel() {
+        if (this.mergeAiScope === MERGE_AI_SCOPE.BUNDLE) {
+            return 'Individual bundle';
+        }
+        if (this.mergeAiScope === MERGE_AI_SCOPE.FILE) {
+            return 'Individual file';
+        }
+        return 'Overall merge';
+    }
+
+    get mergeAiSelectionUserLabel() {
+        if (this.mergeAiScope === MERGE_AI_SCOPE.BUNDLE) {
+            return this.mergeAiIndividualId || null;
+        }
+        if (this.mergeAiScope === MERGE_AI_SCOPE.FILE) {
+            if (this.mergeAiFileRelativePath) {
+                return this.mergeAiFileRelativePath;
+            }
+            return null;
+        }
+        return null;
+    }
+
+    get mergeAiContextUnitLabel() {
+        if (this.mergeAiScope === MERGE_AI_SCOPE.FILE) {
+            return 'files';
+        }
+        return 'LWC bundles';
+    }
+
+    get mergeAiDecoratedBundleRows() {
+        return (this.bundleRows || []).map((bundle) => ({
+            ...bundle,
+            proposedMergeAiEligible: lwcBundleProposedMergeAiEligible({
+                ...bundle,
+                fileRows: (bundle.fileRows || []).map((file) => ({
+                    ...file,
+                    proposedMergeAiEligible: lwcFileProposedMergeAiEligible(file)
+                }))
+            }),
+            fileRows: (bundle.fileRows || []).map((file) => ({
+                ...file,
+                proposedMergeAiEligible: lwcFileProposedMergeAiEligible(file)
+            }))
+        }));
+    }
+
+    get mergeAiScopeOptions() {
+        return [
+            { label: 'Overall merge', value: MERGE_AI_SCOPE.OVERALL },
+            { label: 'Individual bundle', value: MERGE_AI_SCOPE.BUNDLE },
+            { label: 'Individual file', value: MERGE_AI_SCOPE.FILE }
+        ];
+    }
+
+    get mergeAiProviderOptions() {
+        return [
+            { label: 'Gemini 2.5 Flash', value: MERGE_AI_PROVIDER.GEMINI },
+            { label: 'GPT-4o Mini', value: MERGE_AI_PROVIDER.OPENAI }
+        ];
+    }
+
+    get mergeAiIndividualOptions() {
+        if (this.mergeAiActiveTarget === MERGE_AI_TARGET.PUBLISH) {
+            if (this.mergeAiScope === MERGE_AI_SCOPE.FILE) {
+                return buildLwcMergeAiIndividualOptions(
+                    this.publishedFileReviewFiles,
+                    this.bundleRows
+                );
+            }
+            return buildLwcMergeAiIndividualOptions(
+                this.publishedFileReviewFiles,
+                this.bundleRows
+            );
+        }
+        if (
+            this.mergeAiScope === MERGE_AI_SCOPE.BUNDLE ||
+            this.mergeAiScope === MERGE_AI_SCOPE.FILE
+        ) {
+            return buildLwcMergeAiProposedBundleOptions(
+                this.mergeAiDecoratedBundleRows
+            );
+        }
+        return [];
+    }
+
+    get mergeAiFileOptions() {
+        if (this.mergeAiActiveTarget === MERGE_AI_TARGET.PUBLISH) {
+            return buildLwcMergeAiPublishedFileOptions(
+                this.publishedFileReviewFiles,
+                this.mergeAiFileBundleId
+            );
+        }
+        return buildLwcMergeAiProposedFileOptions(
+            this.mergeAiDecoratedBundleRows,
+            this.mergeAiFileBundleId
+        );
+    }
+
+    get mergeAiShowIndividualSelector() {
+        return this.mergeAiScope === MERGE_AI_SCOPE.BUNDLE;
+    }
+
+    get mergeAiShowFileSelectors() {
+        return this.mergeAiScope === MERGE_AI_SCOPE.FILE;
+    }
+
+    get mergeAiIndividualSelectorLabel() {
+        if (this.mergeAiScope === MERGE_AI_SCOPE.FILE) {
+            return 'Bundle';
+        }
+        return 'Bundle';
+    }
+
+    get mergeAiFileSelectorLabel() {
+        return 'File';
+    }
+
+    get mergeAiPanelDisplay() {
+        return (
+            this.mergeAiDisplay || {
+                visibleSections: [],
+                sectionGroups: [],
+                showFallback: false,
+                fallbackContentBlocks: []
+            }
+        );
+    }
+
+    get mergeAiHasDisplayedSummary() {
+        return Boolean(this.mergeAiDisplayedKey);
+    }
+
+    get mergeAiGenerateDisabled() {
+        if (this.mergeAiLoading) {
+            return true;
+        }
+        if (
+            this.mergeAiScope === MERGE_AI_SCOPE.BUNDLE &&
+            !this.mergeAiIndividualId
+        ) {
+            return true;
+        }
+        if (
+            this.mergeAiScope === MERGE_AI_SCOPE.FILE &&
+            (!this.mergeAiFileBundleId || !this.mergeAiFileRelativePath)
+        ) {
+            return true;
+        }
+        return !this.showMergeAiProposedPanel;
+    }
+
+    get mergeAiReportToggleLabel() {
+        return this.mergeAiExpanded ? 'Collapse' : 'Expand';
+    }
+
+    get mergeAiShowFacts() {
+        return (this.mergeAiPanelDisplay.statChips || []).length > 0;
+    }
+
+    get mergeAiShowContextNotice() {
+        return Boolean(this.mergeAiPanelDisplay.contextLimitationNotice);
+    }
+
+    get mergeAiShowReportMeta() {
+        return (
+            this.mergeAiHasDisplayedSummary &&
+            (this.mergeAiPanelDisplay.scopeLabel ||
+                this.mergeAiPanelDisplay.selectionLabel ||
+                this.mergeAiPanelDisplay.provider)
+        );
+    }
+
+    get mergeAiShowErrorActions() {
+        return Boolean(this.mergeAiError) && !this.mergeAiLoading;
     }
 
     get showPublishPersistenceRetry() {
+        const gitVerified =
+            this.authoritativeGitWorkspaceStatus?.remoteVerificationSucceeded ===
+            true;
         return (
-            this.publishEligibilityAssessment.eligible === true &&
+            (this.publishEligibilityAssessment.eligible === true || gitVerified) &&
             this.persistState === 'failure' &&
             !this.isPublishing &&
             !this.isPersisting
@@ -438,6 +1553,14 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     get completionBlockerLine() {
+        if (
+            !shouldShowLivePublicationCompletionBlockers(
+                this.inspectionMode,
+                this.livePublication
+            )
+        ) {
+            return '';
+        }
         const assessment = this.publishEligibilityAssessment;
         if (this.livePublication && !assessment.eligible) {
             return publicationEligibilityReasonText(assessment.reasons);
@@ -486,6 +1609,61 @@ export default class LwcMergeStage extends LightningElement {
         );
     }
 
+    get majorLoadingPresentation() {
+        return buildMajorLoadingPresentation({
+            isCreatingSession: this.isCreatingSession,
+            isPreviewing: this.isPreviewing,
+            hasPreview: this.hasPreview,
+            isSealing: this.isSealing,
+            isPublishing: this.isPublishing,
+            isReverting: this.isReverting,
+            isPersisting: this.isPersisting
+        });
+    }
+
+    get showMajorLoadingOverlay() {
+        return this.majorLoadingPresentation.active === true;
+    }
+
+    get majorLoadingMessage() {
+        return this.majorLoadingPresentation.message;
+    }
+
+    get majorLoadingAssistiveLabel() {
+        return this.majorLoadingMessage || 'Merge operation in progress';
+    }
+
+    get majorLoadingVisualClass() {
+        const mode = this.majorLoadingPresentation.mode;
+        const base = 'lwc-merge-anim';
+        return mode === MAJOR_LOAD_MODE.REVERT
+            ? `${base} lwc-merge-anim_revert`
+            : `${base} lwc-merge-anim_merge`;
+    }
+
+    get localWorkspaceLoadingPresentation() {
+        return buildLocalWorkspaceLoadingPresentation({
+            isResolving: this.isResolving,
+            isApproving: this.isApproving,
+            selectedFileIsMethodMerge: this.selectedFile?.isMethodMerge === true
+        });
+    }
+
+    get showLocalWorkspaceLoading() {
+        return (
+            this.localWorkspaceLoadingPresentation.active === true &&
+            !this.showMajorLoadingOverlay
+        );
+    }
+
+    get localWorkspaceLoadingMessage() {
+        return this.localWorkspaceLoadingPresentation.message;
+    }
+
+    get fileContentLoadingMessage() {
+        return buildFileContentLoadingMessage();
+    }
+
     get isPreviewDisabled() {
         return (
             !this.hasSession ||
@@ -500,7 +1678,8 @@ export default class LwcMergeStage extends LightningElement {
             !this.hasPreview ||
             this.isLifecycleBusy ||
             this.sessionExpired ||
-            this.isSessionSealed
+            this.isSessionSealed ||
+            this.inspectionMode === true
         );
     }
 
@@ -532,7 +1711,7 @@ export default class LwcMergeStage extends LightningElement {
         return null;
     }
 
-    get showFileViewTabs() {
+    get supportsMethodMergeTab() {
         const file = this.selectedFile;
         return Boolean(
             file &&
@@ -541,40 +1720,81 @@ export default class LwcMergeStage extends LightningElement {
         );
     }
 
-    get isFullFileViewActive() {
-        return this.selectedFileViewMode !== FILE_VIEW_METHOD_MERGE;
+    get showCodeWorkspaceTabs() {
+        return Boolean(this.selectedFile);
     }
 
     get isMethodMergeViewActive() {
         return this.selectedFileViewMode === FILE_VIEW_METHOD_MERGE;
     }
 
-    get fullFileViewTabClass() {
-        return this.isFullFileViewActive
-            ? 'lwc-file-view-tab lwc-file-view-tab_active'
-            : 'lwc-file-view-tab';
+    get isCompareTabActive() {
+        return this.selectedFileViewMode === FILE_VIEW_COMPARE;
     }
 
-    get methodMergeViewTabClass() {
-        return this.isMethodMergeViewActive
-            ? 'lwc-file-view-tab lwc-file-view-tab_active'
-            : 'lwc-file-view-tab';
+    get isMergedTabActive() {
+        return this.selectedFileViewMode === FILE_VIEW_MERGED;
     }
 
-    get showDeclarationMergePanel() {
-        const file = this.selectedFile;
-        if (!file || !this.isMethodMergeViewActive) {
-            return false;
+    get codeWorkspaceTabs() {
+        if (!this.selectedFile) {
+            return [];
         }
+        const tabs = [];
+        if (this.supportsMethodMergeTab) {
+            tabs.push({
+                id: 'method',
+                viewMode: FILE_VIEW_METHOD_MERGE,
+                label: 'Method merge',
+                active: this.isMethodMergeViewActive,
+                className: this.isMethodMergeViewActive
+                    ? 'lwc-file-view-tab lwc-file-view-tab_active'
+                    : 'lwc-file-view-tab'
+            });
+        }
+        tabs.push({
+            id: 'compare',
+            viewMode: FILE_VIEW_COMPARE,
+            label: 'Compare',
+            active: this.isCompareTabActive,
+            className: this.isCompareTabActive
+                ? 'lwc-file-view-tab lwc-file-view-tab_active'
+                : 'lwc-file-view-tab'
+        });
+        tabs.push({
+            id: 'merged',
+            viewMode: FILE_VIEW_MERGED,
+            label: 'Merged result',
+            active: this.isMergedTabActive,
+            className: this.isMergedTabActive
+                ? 'lwc-file-view-tab lwc-file-view-tab_active'
+                : 'lwc-file-view-tab'
+        });
+        return tabs;
+    }
+
+    get showMethodWorkspacePanel() {
         return Boolean(
-            file.isMethodMerge ||
-                file.resolutionStatus === RESOLUTION_STATUS.METHOD_MERGE_REQUIRED ||
-                file.methodMergePreview
+            this.selectedFile &&
+                this.isMethodMergeViewActive &&
+                this.supportsMethodMergeTab
         );
     }
 
-    get showFullFileComparisonPanel() {
-        return Boolean(this.selectedFile && this.isFullFileViewActive);
+    get showCompareWorkspacePanel() {
+        return Boolean(this.selectedFile && this.isCompareTabActive);
+    }
+
+    get showMergedWorkspacePanel() {
+        return Boolean(this.selectedFile && this.isMergedTabActive);
+    }
+
+    get compareSourceBranchLabel() {
+        return this.sourceBranch || 'Source branch';
+    }
+
+    get compareDestinationBranchLabel() {
+        return this.destinationBranch || 'Destination branch';
     }
 
     get selectedFileAllowsWholeFileFallback() {
@@ -597,15 +1817,25 @@ export default class LwcMergeStage extends LightningElement {
         return this.fileContentPresentation?.sourceDestDiff?.fallback === true;
     }
 
-    get showAuthoritativeProposedPanel() {
+    get mergedResultIsFinalized() {
         const presentation = this.fileContentPresentation;
-        if (!presentation) {
-            return false;
+        if (this.supportsMethodMergeTab) {
+            if (this.methodMergeSummary?.fullyResolved !== true) {
+                return false;
+            }
+            return (
+                presentation?.proposedAvailable === true ||
+                Boolean(this.methodMergeSummary?.composedContent)
+            );
         }
-        if (presentation.proposedAvailable) {
-            return true;
+        return presentation?.proposedAvailable === true;
+    }
+
+    get mergedResultBannerLine() {
+        if (this.mergedResultIsFinalized) {
+            return 'Authoritative merged result (read-only).';
         }
-        return Boolean(presentation.proposedMessage);
+        return 'Merged result is not finalized until remaining conflicts are resolved.';
     }
 
     get methodMergeSummary() {
@@ -637,12 +1867,70 @@ export default class LwcMergeStage extends LightningElement {
         return this.declarationRows.length > 0;
     }
 
-    get showComposedJavascriptPreview() {
-        if (this.fileContentPresentation?.proposedAvailable) {
+    get declarationGroupSections() {
+        return buildDeclarationGroupSections(this.declarationRows).map(
+            (section) => ({
+                ...section,
+                showRows: this._declarationSectionExpanded(section.id),
+                sectionToggleLabel: this._declarationSectionExpanded(section.id)
+                    ? 'Collapse'
+                    : 'Expand'
+            })
+        );
+    }
+
+    _declarationSectionExpanded(sectionId) {
+        if (sectionId === 'auto_resolved') {
+            return this.autoResolvedDeclarationsExpanded;
+        }
+        if (sectionId === 'other_resolved') {
+            return this.otherResolvedDeclarationsExpanded;
+        }
+        return true;
+    }
+
+    get attentionDeclarationIds() {
+        return buildAttentionDeclarationIds(this.declarationRows);
+    }
+
+    get declarationIssuePositionLabel() {
+        const ids = this.attentionDeclarationIds;
+        if (!ids.length) {
+            return '';
+        }
+        const index = ids.indexOf(this.selectedDeclarationId);
+        const position = index >= 0 ? index + 1 : 1;
+        return `Conflict ${position} of ${ids.length}`;
+    }
+
+    get showDeclarationIssueNavigation() {
+        return (
+            this.showMethodWorkspacePanel && this.attentionDeclarationIds.length > 0
+        );
+    }
+
+    get showDeclarationIssuePrevNextButtons() {
+        return this.attentionDeclarationIds.length > 1;
+    }
+
+    get isDeclarationIssueNavigationDisabled() {
+        if (!this.attentionDeclarationIds.length) {
             return true;
         }
-        const content = this.methodMergeSummary?.composedContent;
-        return typeof content === 'string' && content.length > 0;
+        if (this.attentionDeclarationIds.length === 1) {
+            return (
+                this.attentionDeclarationIds[0] === this.selectedDeclarationId
+            );
+        }
+        return false;
+    }
+
+    get showReviewMergedResultAffordance() {
+        return (
+            this.showMethodWorkspacePanel &&
+            this.attentionDeclarationIds.length === 0 &&
+            this.methodMergeSummary?.fullyResolved === true
+        );
     }
 
     get composedJavascriptPreviewText() {
@@ -693,6 +1981,312 @@ export default class LwcMergeStage extends LightningElement {
         return this.methodMergeSummary.fullyResolved === true ? 'true' : 'false';
     }
 
+    handleToggleTechnicalDetails() {
+        this.technicalDetailsExpanded = !this.technicalDetailsExpanded;
+    }
+
+    handleToggleAutoAdvance() {
+        this.autoAdvanceToNextIssue = !this.autoAdvanceToNextIssue;
+    }
+
+    handleToggleConfirmDialogTechnical() {
+        this.confirmDialogTechnicalExpanded =
+            !this.confirmDialogTechnicalExpanded;
+    }
+
+    handleConfirmDialogKeydown(event) {
+        if (event.key !== 'Escape') {
+            return;
+        }
+        event.stopPropagation();
+        if (this.publishConfirmVisible) {
+            this.handleCancelPublishConfirm();
+        } else if (this.revertConfirmVisible) {
+            this.handleCancelRevertConfirm();
+        }
+    }
+
+    _restoreConfirmDialogFocus() {
+        const target = this._confirmDialogReturnTarget;
+        this._confirmDialogReturnTarget = null;
+        if (target && typeof target.focus === 'function') {
+            try {
+                target.focus();
+            } catch (_error) {
+                /* focus restoration is best-effort in LWC */
+            }
+        }
+    }
+
+    _markExplicitNavigationIntent() {
+        this._guidedNavigationSeq += 1;
+    }
+
+    _maybeRunGuidedNavigationAfterResolution(context) {
+        if (
+            context?.success !== true ||
+            context.token !== this._contextToken ||
+            context.guidedSeq !== this._guidedNavigationSeq ||
+            this.autoAdvanceToNextIssue !== true ||
+            this.inspectionMode === true ||
+            this._mutationInFlight === true
+        ) {
+            return;
+        }
+
+        let target = { type: 'none' };
+        if (context.kind === 'declaration') {
+            target = computeGuidedTargetAfterDeclarationResolution({
+                bundleRows: this.bundleRows,
+                currentFileKey: this.selectedFileKey,
+                declarationRows: this.declarationRows,
+                resolvedDeclarationId: context.resolvedDeclarationId
+            });
+        } else if (context.kind === 'file') {
+            target = computeGuidedTargetAfterFileResolution({
+                bundleRows: this.bundleRows,
+                resolvedFileKey: context.resolvedFileKey
+            });
+        } else if (context.kind === 'approval') {
+            target = computeGuidedTargetAfterApproval({
+                bundleRows: this.bundleRows,
+                currentFileKey: this.selectedFileKey,
+                declarationRows: this.declarationRows
+            });
+        }
+
+        this._applyGuidedNavigationTarget(target);
+    }
+
+    _applyGuidedNavigationTarget(target) {
+        if (!target || target.type === 'none' || target.type === 'complete') {
+            return;
+        }
+        if (target.type === 'declaration') {
+            if (target.fileKey && target.fileKey !== this.selectedFileKey) {
+                this._selectFileByKey(target.fileKey, { guided: true });
+            }
+            if (this.supportsMethodMergeTab) {
+                this.selectedFileViewMode = FILE_VIEW_METHOD_MERGE;
+            }
+            this.selectedDeclarationId = target.declarationId;
+            return;
+        }
+        if (target.type === 'stay_on_file') {
+            if (target.openMethodMerge === true && this.supportsMethodMergeTab) {
+                this.selectedFileViewMode = FILE_VIEW_METHOD_MERGE;
+            } else {
+                this.selectedFileViewMode = FILE_VIEW_COMPARE;
+            }
+            this._ensureDefaultDeclarationSelection();
+            return;
+        }
+        if (target.type === 'file' && target.fileKey) {
+            this._selectFileByKey(target.fileKey, { guided: true });
+        }
+    }
+
+    handleSecondaryMenuSelect(event) {
+        switch (event.detail.value) {
+            case 'refresh':
+                this.handleRefreshSession();
+                break;
+            case 'recreate':
+                this.handleRecreateSession();
+                break;
+            case 'seal':
+                this.handleSealSession();
+                break;
+            case 'publish':
+                this.handleOpenPublishConfirm();
+                break;
+            case 'technical':
+                this.handleToggleTechnicalDetails();
+                break;
+            default:
+                break;
+        }
+    }
+
+    handleAttentionFilterAll() {
+        this.explorerAttentionFilter = false;
+    }
+
+    handleAttentionFilterNeeds() {
+        this.explorerAttentionFilter = true;
+    }
+
+    handleWorkspacePrimaryAction() {
+        switch (this.workspacePrimaryActionKey) {
+            case 'preview':
+                this.handleGeneratePreview();
+                break;
+            case 'next_issue':
+                this.handleNextIssue();
+                break;
+            case 'seal':
+                this.handleSealSession();
+                break;
+            case 'publish':
+                this.handleOpenPublishConfirm();
+                break;
+            case 'retry_persist':
+                this.handleRetryPersistence();
+                break;
+            case 'recreate':
+                this.handleRecreateSession();
+                break;
+            default:
+                break;
+        }
+    }
+
+    handleNextIssue() {
+        const keys = this.attentionFileKeys;
+        if (!keys.length) {
+            return;
+        }
+        if (keys.length === 1) {
+            this._selectFileByKey(keys[0]);
+            return;
+        }
+        const currentIndex = keys.indexOf(this.selectedFileKey);
+        const nextIndex =
+            currentIndex < 0 || currentIndex >= keys.length - 1
+                ? 0
+                : currentIndex + 1;
+        this._selectFileByKey(keys[nextIndex]);
+    }
+
+    handlePreviousIssue() {
+        const keys = this.attentionFileKeys;
+        if (!keys.length || keys.length < 2) {
+            return;
+        }
+        const currentIndex = keys.indexOf(this.selectedFileKey);
+        const prevIndex =
+            currentIndex <= 0 ? keys.length - 1 : currentIndex - 1;
+        this._selectFileByKey(keys[prevIndex]);
+    }
+
+    handleNextDeclarationIssue() {
+        this._markExplicitNavigationIntent();
+        const ids = this.attentionDeclarationIds;
+        if (!ids.length) {
+            return;
+        }
+        if (ids.length === 1) {
+            this.selectedDeclarationId = ids[0];
+            return;
+        }
+        const currentIndex = ids.indexOf(this.selectedDeclarationId);
+        const nextIndex =
+            currentIndex < 0 || currentIndex >= ids.length - 1
+                ? 0
+                : currentIndex + 1;
+        this.selectedDeclarationId = ids[nextIndex];
+    }
+
+    handlePreviousDeclarationIssue() {
+        this._markExplicitNavigationIntent();
+        const ids = this.attentionDeclarationIds;
+        if (!ids.length || ids.length < 2) {
+            return;
+        }
+        const currentIndex = ids.indexOf(this.selectedDeclarationId);
+        const prevIndex =
+            currentIndex <= 0 ? ids.length - 1 : currentIndex - 1;
+        this.selectedDeclarationId = ids[prevIndex];
+    }
+
+    handleCodeWorkspaceTabSelect(event) {
+        const mode = event.currentTarget.dataset.viewMode;
+        if (!mode || !this.selectedFile) {
+            return;
+        }
+        if (
+            mode === FILE_VIEW_METHOD_MERGE &&
+            !this.supportsMethodMergeTab
+        ) {
+            return;
+        }
+        this.selectedFileViewMode = mode;
+    }
+
+    handleSelectFullFileView() {
+        this.selectedFileViewMode = FILE_VIEW_COMPARE;
+    }
+
+    handleReviewMergedResultTab() {
+        this.selectedFileViewMode = FILE_VIEW_MERGED;
+    }
+
+    handleToggleCompareBase() {
+        this.compareBaseExpanded = !this.compareBaseExpanded;
+    }
+
+    handleToggleCompareFullSides() {
+        this.compareFullSidesExpanded = !this.compareFullSidesExpanded;
+    }
+
+    handleToggleDeclarationBase() {
+        this.declarationBaseExpanded = !this.declarationBaseExpanded;
+    }
+
+    handleToggleDeclarationSection(event) {
+        const sectionId = event.currentTarget.dataset.sectionId;
+        if (sectionId === 'auto_resolved') {
+            this.autoResolvedDeclarationsExpanded =
+                !this.autoResolvedDeclarationsExpanded;
+        } else if (sectionId === 'other_resolved') {
+            this.otherResolvedDeclarationsExpanded =
+                !this.otherResolvedDeclarationsExpanded;
+        }
+    }
+
+    _selectFileByKey(fileKey, options = {}) {
+        if (!fileKey) {
+            return;
+        }
+        if (options.guided !== true) {
+            this._markExplicitNavigationIntent();
+        }
+        this.selectedFileKey = fileKey;
+        this.selectedDeclarationId = null;
+        this.wholeFileConfirmVisible = false;
+        this._lastContentLoadedFileKey = null;
+        this.compareBaseExpanded = false;
+        this.compareFullSidesExpanded = false;
+        this.autoResolvedDeclarationsExpanded = false;
+        this.otherResolvedDeclarationsExpanded = false;
+        this.declarationBaseExpanded = false;
+        this._normalizeFileViewModeForSelectedFile();
+        this._ensureDefaultDeclarationSelection();
+        this._rebuildBundleRows();
+        void this._loadSelectedFileContent();
+    }
+
+    _normalizeFileViewModeForSelectedFile() {
+        const file = this.selectedFile;
+        if (!file) {
+            this.selectedFileViewMode = FILE_VIEW_COMPARE;
+            return;
+        }
+        const allowed = this.supportsMethodMergeTab
+            ? new Set([
+                  FILE_VIEW_COMPARE,
+                  FILE_VIEW_METHOD_MERGE,
+                  FILE_VIEW_MERGED
+              ])
+            : new Set([FILE_VIEW_COMPARE, FILE_VIEW_MERGED]);
+        if (!allowed.has(this.selectedFileViewMode)) {
+            this.selectedFileViewMode =
+                this.supportsMethodMergeTab && file.isMethodMerge
+                    ? FILE_VIEW_METHOD_MERGE
+                    : FILE_VIEW_COMPARE;
+        }
+    }
+
     handleRecreateSession() {
         this.lwcMergeSessionId = null;
         this._sessionBundles = [];
@@ -710,13 +2304,16 @@ export default class LwcMergeStage extends LightningElement {
         void this._sealSession();
     }
 
-    handleOpenPublishConfirm() {
+    handleOpenPublishConfirm(event) {
+        this._confirmDialogReturnTarget = event?.currentTarget || null;
         this.publishConfirmVisible = true;
         this.revertConfirmVisible = false;
+        this.confirmDialogTechnicalExpanded = false;
     }
 
     handleCancelPublishConfirm() {
         this.publishConfirmVisible = false;
+        this._restoreConfirmDialogFocus();
     }
 
     handleConfirmPublish() {
@@ -724,13 +2321,16 @@ export default class LwcMergeStage extends LightningElement {
         void this._publishSession();
     }
 
-    handleOpenRevertConfirm() {
+    handleOpenRevertConfirm(event) {
+        this._confirmDialogReturnTarget = event?.currentTarget || null;
         this.revertConfirmVisible = true;
         this.publishConfirmVisible = false;
+        this.confirmDialogTechnicalExpanded = false;
     }
 
     handleCancelRevertConfirm() {
         this.revertConfirmVisible = false;
+        this._restoreConfirmDialogFocus();
     }
 
     handleConfirmRevert() {
@@ -739,7 +2339,26 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     handleRetryPersistence() {
-        void this._persistManifestToSalesforce();
+        void this._retryPersistenceAndFinalizePublication();
+    }
+
+    async _retryPersistenceAndFinalizePublication() {
+        const token = this._contextToken;
+        const contextKey = this._completionContextKey;
+        await this._persistManifestToSalesforce({ token, contextKey });
+        if (token !== this._contextToken || this.persistState !== 'success') {
+            return;
+        }
+        await this._finalizePublicationWorkspaceAfterPersist({
+            token,
+            contextKey,
+            publishOpSeq: this._pendingGitMutationOpSeq,
+            authoritativePayload: {
+                success: true,
+                publication: this.livePublication,
+                gitWorkspaceStatus: this.authoritativeGitWorkspaceStatus
+            }
+        });
     }
 
     handleGeneratePreview() {
@@ -761,17 +2380,7 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     handleFileSelect(event) {
-        this.selectedFileKey = event.currentTarget.dataset.fileKey;
-        this.selectedDeclarationId = null;
-        this.selectedFileViewMode = FILE_VIEW_FULL_FILE;
-        this.wholeFileConfirmVisible = false;
-        this._lastContentLoadedFileKey = null;
-        this._ensureDefaultDeclarationSelection();
-        this._rebuildBundleRows();
-    }
-
-    handleSelectFullFileView() {
-        this.selectedFileViewMode = FILE_VIEW_FULL_FILE;
+        this._selectFileByKey(event.currentTarget.dataset.fileKey);
     }
 
     handleSelectMethodMergeView() {
@@ -806,6 +2415,7 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     handleDeclarationSelect(event) {
+        this._markExplicitNavigationIntent();
         this.selectedDeclarationId = event.currentTarget.dataset.declarationId;
     }
 
@@ -903,8 +2513,12 @@ export default class LwcMergeStage extends LightningElement {
         if (this._sessionInitPromise && !options.force) {
             return this._sessionInitPromise;
         }
+        if (this._activeGitOperationSeq != null && !options.force) {
+            return;
+        }
 
         const token = this._contextToken;
+        const bootstrapSeq = this._beginSessionBootstrap();
         this.isCreatingSession = true;
         this.sessionError = null;
 
@@ -947,9 +2561,7 @@ export default class LwcMergeStage extends LightningElement {
                     );
                 }
             } finally {
-                if (token === this._contextToken) {
-                    this.isCreatingSession = false;
-                }
+                this._endSessionBootstrap(bootstrapSeq);
                 this._sessionInitPromise = null;
             }
         })();
@@ -963,6 +2575,7 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         const token = this._contextToken;
+        const surfaceReadSeq = this._beginSessionSurfaceRead();
         this._mutationInFlight = true;
         this.isPreviewing = true;
         this.sessionError = null;
@@ -991,10 +2604,22 @@ export default class LwcMergeStage extends LightningElement {
                 );
             }
         } finally {
+            this._endSessionSurfaceRead(surfaceReadSeq);
             if (token === this._contextToken) {
-                this.isPreviewing = false;
                 this._mutationInFlight = false;
+                this._ensureSelectedFileContentLoaded();
             }
+        }
+    }
+
+    _beginSessionSurfaceRead() {
+        this._sessionSurfaceReadSeq += 1;
+        return this._sessionSurfaceReadSeq;
+    }
+
+    _endSessionSurfaceRead(surfaceReadSeq) {
+        if (surfaceReadSeq === this._sessionSurfaceReadSeq) {
+            this.isPreviewing = false;
         }
     }
 
@@ -1004,6 +2629,7 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         const token = this._contextToken;
+        const surfaceReadSeq = this._beginSessionSurfaceRead();
         this.isPreviewing = true;
         try {
             const raw = await getLwcMergeSession({
@@ -1024,9 +2650,7 @@ export default class LwcMergeStage extends LightningElement {
                 );
             }
         } finally {
-            if (token === this._contextToken) {
-                this.isPreviewing = false;
-            }
+            this._endSessionSurfaceRead(surfaceReadSeq);
         }
     }
 
@@ -1040,6 +2664,8 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         const token = this._contextToken;
+        const guidedSeq = this._guidedNavigationSeq;
+        let resolutionSucceeded = false;
         this._mutationInFlight = true;
         this.isResolving = true;
 
@@ -1077,6 +2703,7 @@ export default class LwcMergeStage extends LightningElement {
                 return;
             }
 
+            resolutionSucceeded = true;
             this._ensureDefaultDeclarationSelection(declarationId);
             await this._refreshSelectedFileContent();
             this._announce('Server recorded declaration resolution.');
@@ -1089,6 +2716,16 @@ export default class LwcMergeStage extends LightningElement {
                 this.isResolving = false;
                 this._mutationInFlight = false;
             }
+        }
+
+        if (resolutionSucceeded) {
+            this._maybeRunGuidedNavigationAfterResolution({
+                success: true,
+                token,
+                guidedSeq,
+                kind: 'declaration',
+                resolvedDeclarationId: declarationId
+            });
         }
     }
 
@@ -1112,6 +2749,8 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         const token = this._contextToken;
+        const guidedSeq = this._guidedNavigationSeq;
+        let resolutionSucceeded = false;
         this._mutationInFlight = true;
         this.isResolving = true;
 
@@ -1147,7 +2786,8 @@ export default class LwcMergeStage extends LightningElement {
             if (!this._applySessionPayload(payload, 'Unable to apply resolution.')) {
                 return;
             }
-            this.selectedFileViewMode = FILE_VIEW_FULL_FILE;
+            resolutionSucceeded = true;
+            this.selectedFileViewMode = FILE_VIEW_COMPARE;
             await this._refreshSelectedFileContent();
             this._announce(`Server accepted ${strategy.replace('ACCEPT_', '').toLowerCase()} resolution.`);
         } catch (error) {
@@ -1159,6 +2799,16 @@ export default class LwcMergeStage extends LightningElement {
                 this.isResolving = false;
                 this._mutationInFlight = false;
             }
+        }
+
+        if (resolutionSucceeded) {
+            this._maybeRunGuidedNavigationAfterResolution({
+                success: true,
+                token,
+                guidedSeq,
+                kind: 'file',
+                resolvedFileKey: fileKey
+            });
         }
     }
 
@@ -1172,6 +2822,8 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         const token = this._contextToken;
+        const guidedSeq = this._guidedNavigationSeq;
+        let approvalSucceeded = false;
         this._mutationInFlight = true;
         this.isApproving = true;
 
@@ -1201,6 +2853,7 @@ export default class LwcMergeStage extends LightningElement {
             if (!this._applySessionPayload(payload, 'Unable to apply approvals.')) {
                 return;
             }
+            approvalSucceeded = true;
             this._announce('Server recorded approvals.');
         } catch (error) {
             if (token === this._contextToken) {
@@ -1212,11 +2865,21 @@ export default class LwcMergeStage extends LightningElement {
                 this._mutationInFlight = false;
             }
         }
+
+        if (approvalSucceeded) {
+            this._maybeRunGuidedNavigationAfterResolution({
+                success: true,
+                token,
+                guidedSeq,
+                kind: 'approval'
+            });
+        }
     }
 
     _resetPublicationLifecycleState() {
         this.sealedManifest = null;
         this.sealedIntegrityDigest = null;
+        invalidateMergeAiSummaryState(this, { clearCache: true });
         this.livePublication = null;
         this.sessionPublicationPublic = null;
         this.publishBlockedMessage = null;
@@ -1236,6 +2899,7 @@ export default class LwcMergeStage extends LightningElement {
     _liveCompletionAssessmentOptions(payload) {
         const { lwcManifestId } = extractManifestIdentity(this.sealedManifest);
         return {
+            useSimplifiedGitWorkspace: true,
             sealedIntegrityDigest: this.sealedIntegrityDigest,
             lwcManifestId,
             activeSessionId: this.lwcMergeSessionId,
@@ -1243,17 +2907,215 @@ export default class LwcMergeStage extends LightningElement {
         };
     }
 
-    _dispatchGitMutationPending(operation = 'revert') {
+    _beginGitOperation() {
+        this._gitOperationSeq += 1;
+        const seq = this._gitOperationSeq;
+        this._activeGitOperationSeq = seq;
+        return seq;
+    }
+
+    _captureOperationContext() {
+        return {
+            comparisonId: this.comparisonId,
+            deploymentPlanId: this.deploymentPlanId,
+            lwcMergeSessionId: this.lwcMergeSessionId
+        };
+    }
+
+    _operationContextMatches(context) {
+        if (!context) {
+            return false;
+        }
+        return (
+            context.comparisonId === this.comparisonId &&
+            context.deploymentPlanId === this.deploymentPlanId &&
+            context.lwcMergeSessionId === this.lwcMergeSessionId
+        );
+    }
+
+    _beginSessionBootstrap() {
+        this._sessionBootstrapSeq += 1;
+        return this._sessionBootstrapSeq;
+    }
+
+    _endSessionBootstrap(bootstrapSeq) {
+        if (bootstrapSeq === this._sessionBootstrapSeq) {
+            this.isCreatingSession = false;
+        }
+    }
+
+    _finalizeRevertOperation(revertOpSeq, options = {}) {
+        if (revertOpSeq !== this._revertOperationSeq) {
+            return;
+        }
+        this.isReverting = false;
+        if (this._activeGitOperationSeq === revertOpSeq) {
+            this._mutationInFlight = false;
+            this._activeGitOperationSeq = null;
+        }
+        this._releaseParentGitMutationPending(
+            'git_mutation_settled',
+            revertOpSeq,
+            options
+        );
+    }
+
+    _dispatchWorkspaceEvidenceSnapshot() {
+        const pub = this.livePublication || this.publicationDisplay;
+        this.dispatchEvent(
+            new CustomEvent('lwmergeworkspaceevidence', {
+                detail: {
+                    comparisonId: this.comparisonId,
+                    deploymentPlanId: this.deploymentPlanId,
+                    lwcMergeSessionId: this.lwcMergeSessionId,
+                    sealed: this.isSessionSealed === true,
+                    persistState: this.persistState,
+                    persistInFlight: this._persistInFlight === true,
+                    mutationInFlight: this._mutationInFlight === true,
+                    publicationUncertainMessage: this.publicationUncertainMessage,
+                    publishState: pub?.publishState || null,
+                    completionEmitted: this.completionEmitted === true
+                }
+            })
+        );
+    }
+
+    _dispatchPublicationRecoveryRisk(reason, extra = {}) {
+        this.dispatchEvent(
+            new CustomEvent('lwmergepublicationrisk', {
+                detail: {
+                    comparisonId: this.comparisonId,
+                    deploymentPlanId: this.deploymentPlanId,
+                    lwcMergeSessionId: this.lwcMergeSessionId,
+                    reason,
+                    ...extra
+                }
+            })
+        );
+    }
+
+    _dispatchGitMutationPending(operation = 'revert', operationSeq = null) {
+        this._gitMutationPendingDispatched = true;
+        this._pendingGitMutationOperation = operation;
+        this._pendingGitMutationOpSeq = operationSeq;
         this.dispatchEvent(
             new CustomEvent('lwmergegitmutationpending', {
                 detail: {
                     comparisonId: this.comparisonId,
                     deploymentPlanId: this.deploymentPlanId,
                     lwcMergeSessionId: this.lwcMergeSessionId,
-                    operation
+                    operation,
+                    operationSeq
                 }
             })
         );
+    }
+
+    _releaseParentGitMutationPending(
+        reason = 'git_mutation_settled',
+        operationSeq = null,
+        options = {}
+    ) {
+        if (!this._gitMutationPendingDispatched) {
+            return;
+        }
+        if (
+            operationSeq != null &&
+            this._pendingGitMutationOpSeq != null &&
+            operationSeq !== this._pendingGitMutationOpSeq
+        ) {
+            return;
+        }
+        const operation = this._pendingGitMutationOperation;
+        this._gitMutationPendingDispatched = false;
+        this._pendingGitMutationOpSeq = null;
+        this._pendingGitMutationOperation = null;
+        this.dispatchEvent(
+            new CustomEvent('lwmergepublicationinvalidated', {
+                detail: {
+                    comparisonId: this.comparisonId,
+                    deploymentPlanId: this.deploymentPlanId,
+                    lwcMergeSessionId: this.lwcMergeSessionId,
+                    pendingReleaseOnly: true,
+                    reason,
+                    operationSeq,
+                    operation,
+                    preserveDeploymentSuspension:
+                        options.preserveDeploymentSuspension === true
+                }
+            })
+        );
+    }
+
+    _applyConfirmedRevertLocalState(payload) {
+        this._applyPublicationFromMutation(payload);
+        this.completionEmitted = false;
+        this.persistState = 'none';
+        this.persistError = null;
+        this.publicationUncertainMessage = null;
+    }
+
+    async _refreshAuthoritativeSessionAfterRevert(operationContext, revertOpSeq) {
+        if (
+            revertOpSeq !== this._revertOperationSeq ||
+            !this._operationContextMatches(operationContext)
+        ) {
+            return;
+        }
+        if (!this.lwcMergeSessionId) {
+            return;
+        }
+        try {
+            const raw = await getLwcMergeSession({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                lwcMergeSessionId: this.lwcMergeSessionId
+            });
+            if (
+                revertOpSeq !== this._revertOperationSeq ||
+                !this._operationContextMatches(operationContext)
+            ) {
+                return;
+            }
+            const payload = parseControllerJson(raw);
+            if (!payload || payload.success === false) {
+                this._toast(
+                    'Session refresh',
+                    'Git revert was confirmed, but the session could not be refreshed. Review the publication state before continuing.',
+                    'warning'
+                );
+                return;
+            }
+            this._applySessionPayload(payload, 'Unable to refresh session after revert.');
+            const publication =
+                extractPublicationFromPayload(payload) || payload.publication;
+            if (publication) {
+                const resolved = resolveAuthoritativePublicationUpdate(
+                    this.livePublication,
+                    publication
+                );
+                if (resolved.updateLive) {
+                    this.livePublication = resolved.live;
+                }
+                if (resolved.updateSessionPublic) {
+                    this.sessionPublicationPublic = resolved.sessionPublicationPublic;
+                }
+            }
+        } catch (error) {
+            if (
+                revertOpSeq === this._revertOperationSeq &&
+                this._operationContextMatches(operationContext)
+            ) {
+                this._toast(
+                    'Session refresh',
+                    extractUserMessage(
+                        error?.body,
+                        'Git revert was confirmed, but session refresh failed.'
+                    ),
+                    'warning'
+                );
+            }
+        }
     }
 
     _captureSealedManifest(manifest) {
@@ -1340,6 +3202,7 @@ export default class LwcMergeStage extends LightningElement {
             }
 
             this.completionEmitted = false;
+            bumpMergeAiProposedGeneration(this);
             this._announce('Server sealed merge manifest.');
         } catch (error) {
             if (token === this._contextToken) {
@@ -1358,8 +3221,13 @@ export default class LwcMergeStage extends LightningElement {
         if (!publication) {
             return;
         }
+        const sessionId =
+            publication.lwcMergeSessionId ||
+            payload.lwcMergeSessionId ||
+            this.lwcMergeSessionId;
         this.livePublication = {
             ...publication,
+            lwcMergeSessionId: sessionId,
             idempotent: payload.idempotent === true
         };
         if (payload.revision != null) {
@@ -1383,6 +3251,8 @@ export default class LwcMergeStage extends LightningElement {
 
         const token = this._contextToken;
         const contextKey = this._operationContextKey();
+        const publishOpSeq = this._beginGitOperation();
+        this._dispatchGitMutationPending('publish', publishOpSeq);
         this._mutationInFlight = true;
         this.isPublishing = true;
         this.sessionError = null;
@@ -1390,12 +3260,12 @@ export default class LwcMergeStage extends LightningElement {
         this.persistState = 'none';
         this.persistError = null;
         this.completionEmitted = false;
+        this.gitWorkspacePublicationReady = false;
 
-        const body = { expectedRevision: this.sessionRevision };
-        if (this.sealedIntegrityDigest) {
-            body.integrityDigest = this.sealedIntegrityDigest;
-        }
-        const requestJson = JSON.stringify(body);
+        const requestJson = JSON.stringify({
+            expectedRevision: this.sessionRevision,
+            integrityDigest: this.sealedIntegrityDigest || undefined
+        });
 
         try {
             const raw = await publishLwcMergeSession({
@@ -1409,12 +3279,22 @@ export default class LwcMergeStage extends LightningElement {
             }
 
             const payload = parseControllerJson(raw);
+            this._lastPublishOperationId =
+                payload.publishOperationId ||
+                payload.publication?.publicationOperationId ||
+                payload.gitWorkspaceStatus?.publishOperationId ||
+                null;
+            this._lastPublishOperationAttempt = payload.operationAttempt ?? 1;
             if (isPublicationBlockedByAuth(payload)) {
                 this.publishBlockedMessage = extractUserMessage(
                     payload,
                     'Production Git publication is not authorized.'
                 );
                 this._toast('Publication blocked', this.publishBlockedMessage, 'error');
+                this._releaseParentGitMutationPending(
+                    'publish_blocked_by_auth',
+                    publishOpSeq
+                );
                 return;
             }
 
@@ -1432,39 +3312,89 @@ export default class LwcMergeStage extends LightningElement {
                 } else {
                     this._handleMutationFailure(payload);
                 }
+                this._releaseParentGitMutationPending(
+                    'publish_settled_with_failure',
+                    publishOpSeq
+                );
                 return;
             }
 
             this._applyPublicationFromMutation(payload);
             this._completionContextKey = contextKey;
 
-            const assessment = assessLivePublishCompletionEligibility(
-                payload,
-                this._liveCompletionAssessmentOptions(payload)
-            );
-            if (isHistoricalIdempotentEvidence(payload, this.livePublication)) {
+            let authoritativePayload = payload;
+            if (
+                !isLwcPublicationDisplaySuccess(payload) &&
+                !isHistoricalGitWorkspaceResponse(payload)
+            ) {
+                const confirmed = await this._confirmGitOperation('PUBLISH');
+                if (confirmed?.payload) {
+                    authoritativePayload = confirmed.payload;
+                    this._applyPublicationFromMutation(authoritativePayload);
+                }
+            }
+
+            if (isHistoricalGitWorkspaceResponse(authoritativePayload)) {
                 this.publicationUncertainMessage =
-                    'Idempotent publication response uses historical evidence; completion requires fresh remote verification.';
+                    'Idempotent publication response is historical only; fresh Git confirmation is required.';
                 this._toast('Historical publication', this.publicationUncertainMessage, 'warning');
+                this._releaseParentGitMutationPending(
+                    'publish_historical_only',
+                    publishOpSeq
+                );
                 return;
             }
 
+            const assessment = assessSimplifiedGitWorkspacePublication(
+                authoritativePayload
+            );
             if (!assessment.eligible) {
                 const reason = publicationEligibilityReasonText(assessment.reasons);
-                if (
-                    assessment.reasons.includes('publish_outcome_unknown') ||
-                    assessment.reasons.includes('current_paths_unverified')
-                ) {
-                    this.publicationUncertainMessage = reason;
-                    this._toast('Publication verification', reason, 'warning');
-                } else {
-                    this._toast('Publication incomplete', reason, 'warning');
-                }
+                this.publicationUncertainMessage = reason;
+                this._toast('Publication verification', reason, 'warning');
+                this._releaseParentGitMutationPending(
+                    'publish_not_verified',
+                    publishOpSeq,
+                    { preserveDeploymentSuspension: true }
+                );
                 return;
             }
 
-            this._announce('Git publication verified; saving Salesforce manifest.');
+            this.authoritativeGitWorkspaceStatus =
+                authoritativePayload.gitWorkspaceStatus || null;
+            this.preparedSourceCommitSha = resolveLwcPreparedSourceCommitSha(
+                authoritativePayload
+            );
+            onMergeAiPublicationBoundariesChanged(
+                this,
+                mergeAiPublicationToken(
+                    this.preparedSourceCommitSha,
+                    this.lwcMergeSessionId
+                )
+            );
+            this.publishedPathCount = readLwcAffectedPathCount(
+                authoritativePayload
+            );
+
+            this._announce('Git publication verified; saving deployment plan manifest.');
             await this._persistManifestToSalesforce({ token, contextKey });
+            if (token !== this._contextToken) {
+                return;
+            }
+            if (this.persistState !== 'success') {
+                this._releaseParentGitMutationPending(
+                    'publish_persist_failed',
+                    publishOpSeq
+                );
+                return;
+            }
+            await this._finalizePublicationWorkspaceAfterPersist({
+                token,
+                contextKey,
+                publishOpSeq,
+                authoritativePayload
+            });
+            this._dispatchWorkspaceEvidenceSnapshot();
         } catch (error) {
             if (token === this._contextToken) {
                 const parsed = parseControllerJson(error?.body);
@@ -1475,6 +3405,10 @@ export default class LwcMergeStage extends LightningElement {
                 } else {
                     this._handleMutationFailure(error?.body || error);
                 }
+                this._releaseParentGitMutationPending(
+                    'publish_settled_with_error',
+                    publishOpSeq
+                );
             }
         } finally {
             if (token === this._contextToken) {
@@ -1503,15 +3437,19 @@ export default class LwcMergeStage extends LightningElement {
             return;
         }
 
-        const token = this._contextToken;
+        const operationContext = this._captureOperationContext();
+        const revertOpSeq = this._beginGitOperation();
+        this._revertOperationSeq = revertOpSeq;
         this._mutationInFlight = true;
         this.isReverting = true;
         this.sessionError = null;
-        this._dispatchGitMutationPending('revert');
+        this._dispatchGitMutationPending('revert', revertOpSeq);
 
         const requestJson = JSON.stringify({
             expectedRevision: this.sessionRevision
         });
+
+        let revertOutcome = 'none';
 
         try {
             const raw = await revertLwcMergePublication({
@@ -1520,13 +3458,17 @@ export default class LwcMergeStage extends LightningElement {
                 lwcMergeSessionId: this.lwcMergeSessionId,
                 requestJson
             });
-            if (token !== this._contextToken) {
+            if (
+                revertOpSeq !== this._revertOperationSeq ||
+                !this._operationContextMatches(operationContext)
+            ) {
                 return;
             }
 
             const payload = parseControllerJson(raw);
             if (payload.success === false) {
                 if (isMutationTransportUncertain(payload)) {
+                    revertOutcome = 'uncertain';
                     this.publicationUncertainMessage = extractUserMessage(
                         payload,
                         'Revert outcome is uncertain; Git may have changed.'
@@ -1536,14 +3478,28 @@ export default class LwcMergeStage extends LightningElement {
                         transportUncertain: true
                     });
                 } else {
+                    revertOutcome = 'rejected';
                     this._handleMutationFailure(payload);
                 }
                 return;
             }
 
-            this._applyPublicationFromMutation(payload);
+            let authoritativePayload = payload;
+            if (
+                !isLwcRevertDisplaySuccess(payload) &&
+                !isHistoricalGitWorkspaceResponse(payload)
+            ) {
+                const confirmed = await this._confirmGitOperation('REVERT');
+                if (confirmed?.payload) {
+                    authoritativePayload = confirmed.payload;
+                }
+            }
 
-            if (!isRevertResponseConfirmed(payload)) {
+            if (
+                !isRevertResponseConfirmed(authoritativePayload) &&
+                !isLwcRevertDisplaySuccess(authoritativePayload)
+            ) {
+                revertOutcome = 'uncertain';
                 this.publicationUncertainMessage =
                     'Revert response did not establish a verified REVERTED state.';
                 this._dispatchPublicationInvalidated({
@@ -1553,17 +3509,33 @@ export default class LwcMergeStage extends LightningElement {
                 return;
             }
 
-            this._invalidateCompletionAfterRevert();
+            revertOutcome = 'confirmed';
+            this._applyConfirmedRevertLocalState(authoritativePayload);
+            this.gitWorkspacePublicationReady = false;
+            this.preparedSourceCommitSha = null;
+            this.authoritativeGitWorkspaceStatus = null;
+            this.publishedPathCount = null;
+            this.publishedFileReviewActive = false;
+            invalidateMergeAiSummaryState(this, { clearCache: true });
             this._announce('Git publication reverted.');
+
             await this._persistManifestToSalesforce({
-                token,
-                contextKey: this._operationContextKey(),
-                afterRevert: true
+                afterRevert: true,
+                operationSeq: revertOpSeq,
+                operationContext
             });
+            await this._refreshAuthoritativeSessionAfterRevert(
+                operationContext,
+                revertOpSeq
+            );
         } catch (error) {
-            if (token === this._contextToken) {
+            if (
+                revertOpSeq === this._revertOperationSeq &&
+                this._operationContextMatches(operationContext)
+            ) {
                 const parsed = parseControllerJson(error?.body);
                 if (isMutationTransportUncertain(parsed || error?.body)) {
+                    revertOutcome = 'uncertain';
                     this.publicationUncertainMessage =
                         'Revert transport failed before outcome was confirmed.';
                     this._dispatchPublicationInvalidated({
@@ -1571,40 +3543,65 @@ export default class LwcMergeStage extends LightningElement {
                         transportUncertain: true
                     });
                 } else {
+                    revertOutcome = 'rejected';
                     this._handleMutationFailure(error?.body || error);
                 }
             }
         } finally {
-            if (token === this._contextToken) {
-                this.isReverting = false;
-                this._mutationInFlight = false;
-            }
+            this._finalizeRevertOperation(revertOpSeq, {
+                preserveDeploymentSuspension: revertOutcome === 'confirmed'
+            });
+        }
+
+        if (
+            revertOutcome === 'confirmed' &&
+            revertOpSeq === this._revertOperationSeq &&
+            this._operationContextMatches(operationContext)
+        ) {
+            this._dispatchPublicationInvalidated({
+                reason: 'revert_confirmed',
+                revertState: REVERT_STATE.REVERTED
+            });
+            this._revertOperationSeq = null;
         }
     }
 
     async _persistManifestToSalesforce(options = {}) {
         const token = options.token ?? this._contextToken;
         const contextKey = options.contextKey ?? this._completionContextKey;
+        const operationSeq = options.operationSeq ?? null;
+        const operationContext = options.operationContext ?? null;
 
         if (!this.lwcMergeSessionId || this._persistInFlight) {
             return;
         }
-        if (token !== this._contextToken) {
+        if (operationContext && !this._operationContextMatches(operationContext)) {
+            return;
+        }
+        if (operationSeq == null && token !== this._contextToken) {
             return;
         }
 
+        this._persistOperationSeq = operationSeq ?? ++this._gitOperationSeq;
+        const persistSeq = this._persistOperationSeq;
         this._persistInFlight = true;
         this.isPersisting = true;
         this.persistState = 'pending';
         this.persistError = null;
-
         try {
             const result = await saveLwcMergeManifest({
                 comparisonId: this.comparisonId,
                 deploymentPlanId: this.deploymentPlanId,
                 lwcMergeSessionId: this.lwcMergeSessionId
             });
-            if (token !== this._contextToken || contextKey !== this._operationContextKey()) {
+            const contextValid =
+                operationContext != null
+                    ? this._operationContextMatches(operationContext)
+                    : token === this._contextToken;
+            if (!contextValid || persistSeq !== this._persistOperationSeq) {
+                return;
+            }
+            if (contextKey != null && contextKey !== this._operationContextKey()) {
                 return;
             }
 
@@ -1616,53 +3613,107 @@ export default class LwcMergeStage extends LightningElement {
                     result?.error ||
                     'Unable to save LWC merge manifest.';
                 this._toast('Salesforce persistence', this.persistError, 'error');
+                if (this.livePublication) {
+                    this._dispatchPublicationRecoveryRisk(
+                        'salesforce_persist_failed_after_git_publication',
+                        { publishState: this.livePublication.publishState }
+                    );
+                }
+                this._dispatchWorkspaceEvidenceSnapshot();
                 return;
             }
 
             this.persistState = 'success';
-            if (!options.afterRevert) {
-                this._maybeEmitCompletion(token, contextKey);
-            }
         } catch (error) {
-            if (token === this._contextToken) {
+            const contextValid =
+                operationContext != null
+                    ? this._operationContextMatches(operationContext)
+                    : token === this._contextToken;
+            if (contextValid && persistSeq === this._persistOperationSeq) {
                 this.persistState = 'failure';
                 this.persistError = extractUserMessage(
                     error?.body,
                     'Unable to save LWC merge manifest.'
                 );
                 this._toast('Salesforce persistence', this.persistError, 'error');
+                if (this.livePublication) {
+                    this._dispatchPublicationRecoveryRisk(
+                        'salesforce_persist_transport_failed_after_git_publication'
+                    );
+                }
+                this._dispatchWorkspaceEvidenceSnapshot();
             }
         } finally {
-            if (token === this._contextToken) {
+            if (persistSeq === this._persistOperationSeq) {
                 this.isPersisting = false;
                 this._persistInFlight = false;
             }
         }
     }
 
-    _maybeEmitCompletion(token, contextKey) {
-        if (this.completionEmitted || this.inspectionMode === true) {
-            return;
+    async _finalizePublicationWorkspaceAfterPersist({
+        token,
+        contextKey,
+        publishOpSeq = null,
+        authoritativePayload = null
+    } = {}) {
+        if (this.inspectionMode === true) {
+            return { completed: false };
         }
-        if (token !== this._contextToken || contextKey !== this._operationContextKey()) {
-            return;
+        if (token !== this._contextToken) {
+            return { completed: false };
         }
-        const assessment = assessLivePublishCompletionEligibility(
-            {
+        if (this.persistState !== 'success') {
+            return { completed: false };
+        }
+
+        const assessment = assessSimplifiedGitWorkspacePublication(
+            authoritativePayload || {
                 success: true,
                 publication: this.livePublication,
-                idempotent: this.livePublication?.idempotent,
-                lwcMergeSessionId: this.lwcMergeSessionId
-            },
-            this._liveCompletionAssessmentOptions()
+                gitWorkspaceStatus: this.authoritativeGitWorkspaceStatus
+            }
         );
-        if (!assessment.eligible || this.persistState !== 'success') {
-            return;
+        if (!assessment.eligible) {
+            this._toast(
+                'Publication verification',
+                publicationEligibilityReasonText(assessment.reasons),
+                'error'
+            );
+            if (publishOpSeq != null) {
+                this._releaseParentGitMutationPending(
+                    'publish_workspace_not_ready',
+                    publishOpSeq,
+                    { preserveDeploymentSuspension: true }
+                );
+            }
+            return { completed: false };
         }
 
-        const pub = this.livePublication;
-        const eventNonce = `${this.lwcMergeSessionId}:${pub.publishState}:${this.persistState}`;
+        this.gitWorkspacePublicationReady = true;
+        if (publishOpSeq != null) {
+            this._releaseParentGitMutationPending(
+                'publish_persist_complete',
+                publishOpSeq
+            );
+        }
+        this._announce(
+            'Successfully published to Git. Review merged files, revert, or continue to Deployment Review.'
+        );
+        return { completed: true };
+    }
 
+    async handleContinueToDeploymentReview() {
+        if (!this.showMergeCompleted) {
+            return;
+        }
+        const token = this._contextToken;
+        const contextKey = this._operationContextKey();
+        const pub = this.livePublication;
+        if (!pub) {
+            return;
+        }
+        const eventNonce = `${this.lwcMergeSessionId}:${pub.publishState}:${this.preparedSourceCommitSha}:${Date.now()}`;
         this.dispatchEvent(
             new CustomEvent('lwmergecomplete', {
                 detail: buildLwcMergeCompleteEventDetail({
@@ -1672,15 +3723,326 @@ export default class LwcMergeStage extends LightningElement {
                     sealedManifest: this.sealedManifest,
                     publication: pub,
                     salesforcePersistenceConfirmed: true,
-                    eventNonce
+                    eventNonce,
+                    simplifiedGitWorkspaceHandoff: true,
+                    gitWorkspaceStatus: this.authoritativeGitWorkspaceStatus,
+                    preparedSourceCommitSha: this.preparedSourceCommitSha,
+                    explicitContinueToDeploymentReview: true,
+                    gitMutationOperationSeq: this._pendingGitMutationOpSeq
                 })
             })
         );
         this.completionEmitted = true;
-        this._announce('LWC merge publication completed and persisted.');
+    }
+
+    _syncMergeAiRevisionGuard() {
+        const revision = this.sessionRevision;
+        if (
+            this._mergeAiLastSessionRevision != null &&
+            revision != null &&
+            revision !== this._mergeAiLastSessionRevision
+        ) {
+            bumpMergeAiProposedGeneration(this);
+        }
+        this._mergeAiLastSessionRevision = revision;
+    }
+
+    _mergeAiPanelConfig() {
+        return {
+            comparisonId: this.comparisonId,
+            deploymentPlanId: this.deploymentPlanId,
+            mergeKind: MERGE_KIND.LWC,
+            resolveSessionId: () => this.lwcMergeSessionId,
+            resolveTarget: () => this.mergeAiActiveTarget,
+            resolveCommitSha: () => this.mergeAiAuthoritativeCommitSha,
+            resolveExpectedRevision: () => this.sessionRevision,
+            resolveScopeLabel: () => this.mergeAiScopeUserLabel,
+            resolveSelectionLabel: () => this.mergeAiSelectionUserLabel,
+            resolveContextUnitLabel: () => this.mergeAiContextUnitLabel
+        };
+    }
+
+    handleMergeAiScopeChange(event) {
+        const value = event?.detail?.value || MERGE_AI_SCOPE.OVERALL;
+        this.mergeAiScope = value;
+        this.mergeAiIndividualId = null;
+        this.mergeAiFileBundleId = null;
+        this.mergeAiFileRelativePath = null;
+        if (value === MERGE_AI_SCOPE.FILE) {
+            this._prefillMergeAiFileFromSelection();
+        }
+        onMergeAiSelectionChanged(this);
+    }
+
+    _prefillMergeAiFileFromSelection() {
+        const file = this.selectedFile;
+        if (!file?.relativePath) {
+            return;
+        }
+        for (const bundle of this.mergeAiDecoratedBundleRows) {
+            const match = (bundle.fileRows || []).find(
+                (row) => row.relativePath === file.relativePath
+            );
+            if (match?.proposedMergeAiEligible) {
+                this.mergeAiFileBundleId = bundle.bundleIdentity;
+                this.mergeAiFileRelativePath = match.relativePath;
+                return;
+            }
+        }
+    }
+
+    handleMergeAiFileBundleChange(event) {
+        this.mergeAiFileBundleId = event?.detail?.value || null;
+        this.mergeAiFileRelativePath = null;
+        onMergeAiSelectionChanged(this);
+    }
+
+    handleMergeAiFilePathChange(event) {
+        this.mergeAiFileRelativePath = event?.detail?.value || null;
+        onMergeAiSelectionChanged(this);
+    }
+
+    handleMergeAiProviderChange(event) {
+        this.mergeAiProvider =
+            event?.detail?.value || MERGE_AI_PROVIDER.GEMINI;
+        onMergeAiSelectionChanged(this);
+    }
+
+    handleMergeAiIndividualChange(event) {
+        this.mergeAiIndividualId = event?.detail?.value || null;
+        onMergeAiSelectionChanged(this);
+    }
+
+    handleGenerateMergeAiSummary() {
+        void runMergeAiGeneration(this, this._mergeAiPanelConfig(), {
+            regenerate: false
+        });
+    }
+
+    handleRegenerateMergeAiSummary() {
+        void runMergeAiGeneration(this, this._mergeAiPanelConfig(), {
+            regenerate: true
+        });
+    }
+
+    handleToggleMergeAiExpanded() {
+        this.mergeAiExpanded = !this.mergeAiExpanded;
+    }
+
+    handleCopyMergeAiSummary() {
+        copyMergeAiSummaryText(this);
+    }
+
+    async handleOpenPublishedFileReview() {
+        const reverted = isPublicationConfirmedReverted(this.livePublication);
+        if (!this.showMergeCompleted && !reverted) {
+            return;
+        }
+        const target = reverted ? 'REVERT' : 'PUBLISH';
+        this.publishedFileReviewActive = true;
+        this.publishedFileReviewTarget = target;
+        this.publishedFileReviewError = null;
+        this.publishedFileReviewContentError = null;
+        this.publishedFileReviewListLoading = true;
+        this.publishedFileReviewContentLoading = false;
+        this.publishedFileReviewFiles = [];
+        this.publishedFileReviewContent = null;
+        this.publishedFileReviewRawContent = null;
+        this.publishedFileReviewTruncated = false;
+        this.publishedFileReviewContentReady = false;
+        this.publishedFileReviewSelectedPath = null;
+        const commitSha = reverted
+            ? this.livePublication?.revertCommitSha ||
+              this.publicationDisplay?.revertCommitSha ||
+              this.authoritativeGitWorkspaceStatus?.publishedCommitSha
+            : this.preparedSourceCommitSha;
+        try {
+            const review = buildPublishedFileReviewListRequest(target, commitSha);
+            const requestJson = buildSessionReadExtensionsJson({
+                publishedFileReview: review
+            });
+            const raw = await getLwcMergeSession({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                lwcMergeSessionId: this.lwcMergeSessionId,
+                contentRequestJson: requestJson
+            });
+            const payload = parseControllerJson(raw);
+            if (payload.success === false) {
+                throw new Error(
+                    extractUserMessage(payload, 'Unable to list published files.')
+                );
+            }
+            const reviewResult = payload.publishedFileReview;
+            this.publishedFileReviewFiles = Array.isArray(reviewResult?.files)
+                ? reviewResult.files
+                : [];
+            if (this.publishedFileReviewFiles.length === 0) {
+                this.publishedFileReviewError =
+                    'No published files were returned for review.';
+            }
+        } catch (error) {
+            this.publishedFileReviewError =
+                error?.message || 'Unable to load published files.';
+        } finally {
+            this.publishedFileReviewListLoading = false;
+        }
+    }
+
+    async handleSelectPublishedReviewFile(event) {
+        const path = event?.currentTarget?.dataset?.path;
+        const reverted = isPublicationConfirmedReverted(this.livePublication);
+        if (!path || (!this.showMergeCompleted && !reverted)) {
+            return;
+        }
+        const target = reverted ? 'REVERT' : 'PUBLISH';
+        const commitSha = reverted
+            ? this.livePublication?.revertCommitSha ||
+              this.publicationDisplay?.revertCommitSha
+            : this.preparedSourceCommitSha;
+        this.publishedFileReviewSelectedPath = path;
+        const seq = (this._publishedFileReviewContentSeq += 1);
+        this.publishedFileReviewContentLoading = true;
+        this.publishedFileReviewContentError = null;
+        this.publishedFileReviewContent = null;
+        this.publishedFileReviewRawContent = null;
+        this.publishedFileReviewTruncated = false;
+        this.publishedFileReviewContentReady = false;
+        try {
+            const review = buildPublishedFileReviewContentRequest({
+                target,
+                relativePath: path,
+                commitSha
+            });
+            const requestJson = buildSessionReadExtensionsJson({
+                publishedFileReview: review
+            });
+            const raw = await getLwcMergeSession({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                lwcMergeSessionId: this.lwcMergeSessionId,
+                contentRequestJson: requestJson
+            });
+            const payload = parseControllerJson(raw);
+            if (seq !== this._publishedFileReviewContentSeq) {
+                return;
+            }
+            if (payload.success === false) {
+                throw new Error(
+                    extractUserMessage(payload, 'Unable to load published file content.')
+                );
+            }
+            const extracted = extractPublishedFileReviewContent(
+                payload.publishedFileReview
+            );
+            if (!extracted.ready) {
+                throw new Error(
+                    extracted.userMessage ||
+                        'Unable to load published file content.'
+                );
+            }
+            this.publishedFileReviewRawContent =
+                extracted.rawContent ?? extracted.content ?? '';
+            this.publishedFileReviewContent = extracted.content ?? '';
+            this.publishedFileReviewTruncated = extracted.truncated === true;
+            this.publishedFileReviewContentReady = true;
+        } catch (error) {
+            if (seq !== this._publishedFileReviewContentSeq) {
+                return;
+            }
+            this.publishedFileReviewContent = null;
+            this.publishedFileReviewRawContent = null;
+            this.publishedFileReviewTruncated = false;
+            this.publishedFileReviewContentReady = false;
+            this.publishedFileReviewContentError =
+                error?.message || 'Unable to load published file content.';
+        } finally {
+            if (seq === this._publishedFileReviewContentSeq) {
+                this.publishedFileReviewContentLoading = false;
+            }
+        }
+    }
+
+    handleTogglePublishedReviewCodeTheme() {
+        this.publishedFileReviewCodeTheme =
+            this.publishedFileReviewCodeTheme === 'light' ? 'dark' : 'light';
+    }
+
+    async handleCopyPublishedReviewCode() {
+        const text = this.publishedFileReviewRawContent;
+        if (text == null || !this.publishedFileReviewContentReady) {
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(String(text));
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Copied',
+                    message: this.publishedFileReviewTruncated
+                        ? 'Copied preview text. Full file content may be larger than the truncated preview.'
+                        : 'File content copied to clipboard.',
+                    variant: 'success'
+                })
+            );
+        } catch (copyError) {
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Copy failed',
+                    message: 'Unable to copy code to the clipboard.',
+                    variant: 'error'
+                })
+            );
+        }
+    }
+
+    handleClosePublishedFileReview() {
+        this.publishedFileReviewActive = false;
+        this.publishedFileReviewFiles = [];
+        this.publishedFileReviewContent = null;
+        this.publishedFileReviewRawContent = null;
+        this.publishedFileReviewTruncated = false;
+        this.publishedFileReviewContentReady = false;
+        this.publishedFileReviewSelectedPath = null;
+        this.publishedFileReviewError = null;
+        this.publishedFileReviewContentError = null;
+        this.publishedFileReviewListLoading = false;
+        this.publishedFileReviewContentLoading = false;
+    }
+
+    async _confirmGitOperation(target) {
+        const confirmation = buildGitOperationConfirmationRequest({
+            target,
+            backendOperationId: this._lastPublishOperationId,
+            operationAttempt: this._lastPublishOperationAttempt
+        });
+        if (!confirmation) {
+            return null;
+        }
+        const requestJson = buildSessionReadExtensionsJson({
+            gitOperationConfirmation: confirmation
+        });
+        try {
+            const raw = await getLwcMergeSession({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                lwcMergeSessionId: this.lwcMergeSessionId,
+                contentRequestJson: requestJson
+            });
+            const payload = parseControllerJson(raw);
+            const result = payload.gitOperationConfirmationResult;
+            if (!isGitOperationConfirmationAuthoritative(result)) {
+                return null;
+            }
+            return { payload, result };
+        } catch (error) {
+            return null;
+        }
     }
 
     _dispatchPublicationInvalidated(extra = {}) {
+        if (extra.pendingReleaseOnly !== true) {
+            this._gitMutationPendingDispatched = false;
+        }
         this.completionEmitted = false;
         this._completionContextKey = null;
         this.dispatchEvent(
@@ -1695,14 +4057,6 @@ export default class LwcMergeStage extends LightningElement {
         );
     }
 
-    _invalidateCompletionAfterRevert() {
-        this._dispatchPublicationInvalidated({
-            reason: 'revert_confirmed',
-            revertState: REVERT_STATE.REVERTED
-        });
-        this.persistState = 'none';
-        this.persistError = null;
-    }
 
     _applySessionPayload(payload, fallbackMessage) {
         if (!payload || payload.success === false) {
@@ -1718,14 +4072,31 @@ export default class LwcMergeStage extends LightningElement {
             this.lwcMergeSessionId = payload.lwcMergeSessionId;
         }
         if (payload.revision != null) {
-            this.sessionRevision = payload.revision;
+            const nextRevision = payload.revision;
+            if (
+                this._mergeAiLastSessionRevision != null &&
+                nextRevision !== this._mergeAiLastSessionRevision
+            ) {
+                bumpMergeAiProposedGeneration(this);
+            }
+            this.sessionRevision = nextRevision;
+            this._mergeAiLastSessionRevision = nextRevision;
         }
         this.sessionStatus = payload.status || this.sessionStatus;
         this.previewIdentity = payload.previewIdentity || this.previewIdentity;
         this.readiness = payload.readiness || this.readiness;
 
         if (payload.publication) {
-            this.sessionPublicationPublic = payload.publication;
+            const resolved = resolveAuthoritativePublicationUpdate(
+                this.livePublication,
+                payload.publication
+            );
+            if (resolved.updateLive) {
+                this.livePublication = resolved.live;
+            }
+            if (resolved.updateSessionPublic) {
+                this.sessionPublicationPublic = resolved.sessionPublicationPublic;
+            }
         }
 
         const manifest = extractManifestFromPayload(payload);
@@ -1772,13 +4143,18 @@ export default class LwcMergeStage extends LightningElement {
 
         this._ensureDefaultDeclarationSelection();
 
+        this._ensureSelectedFileContentLoaded();
+    }
+
+    _ensureSelectedFileContentLoaded() {
         if (
             this.hasPreview &&
             this.selectedFileKey &&
             this.selectedFileKey !== this._lastContentLoadedFileKey &&
-            !this.isLoadingFileContent
+            !this.isLoadingFileContent &&
+            !this.isPublishing &&
+            !this.isReverting
         ) {
-            this._lastContentLoadedFileKey = this.selectedFileKey;
             void this._loadSelectedFileContent();
         }
     }
@@ -1897,10 +4273,14 @@ export default class LwcMergeStage extends LightningElement {
         }
 
         const token = this._contextToken;
+        const bootstrapSeq = this._beginSessionBootstrap();
         this.isCreatingSession = true;
         this.sessionError = null;
         this.lwcMergeSessionId = sessionId;
         this.completionEmitted = true;
+        if (this.inspectionAuthoritativePersistenceKnown === true) {
+            this.persistState = 'success';
+        }
 
         try {
             const raw = await getLwcMergeSession({
@@ -1929,8 +4309,18 @@ export default class LwcMergeStage extends LightningElement {
                 payload.publicationEvidence ||
                 payload.publication;
             if (publication) {
-                this.livePublication = publication;
-                this.sessionPublicationPublic = publication;
+                const resolved = resolveAuthoritativePublicationUpdate(
+                    this.livePublication,
+                    publication
+                );
+                if (resolved.updateLive || !this.livePublication) {
+                    this.livePublication = resolved.live || publication;
+                }
+                if (resolved.updateSessionPublic) {
+                    this.sessionPublicationPublic = resolved.sessionPublicationPublic;
+                } else if (!this.sessionPublicationPublic) {
+                    this.sessionPublicationPublic = publication;
+                }
             }
 
             if (this.isSessionSealed) {
@@ -1959,9 +4349,7 @@ export default class LwcMergeStage extends LightningElement {
                 );
             }
         } finally {
-            if (token === this._contextToken) {
-                this.isCreatingSession = false;
-            }
+            this._endSessionBootstrap(bootstrapSeq);
         }
     }
 
@@ -1989,6 +4377,10 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     async _loadSelectedFileContent() {
+        if (this.isPublishing || this.isReverting) {
+            return;
+        }
+
         const descriptor = this._buildSelectedFileContentDescriptor();
         if (!descriptor) {
             this._clearSelectedFileContent();
@@ -2054,6 +4446,7 @@ export default class LwcMergeStage extends LightningElement {
 
             this.fileContentPresentation =
                 buildFileContentPresentation(preview);
+            this._lastContentLoadedFileKey = this.selectedFileKey;
         } catch (error) {
             if (
                 token === this._contextToken &&
@@ -2065,10 +4458,7 @@ export default class LwcMergeStage extends LightningElement {
                 );
             }
         } finally {
-            if (
-                token === this._contextToken &&
-                seq === this._fileContentRequestSeq
-            ) {
+            if (seq === this._fileContentRequestSeq) {
                 this.isLoadingFileContent = false;
             }
         }
@@ -2091,8 +4481,18 @@ export default class LwcMergeStage extends LightningElement {
         void this._resolveFile(file.key, strategy, { wholeFileFallback: true });
     }
 
-    _invalidateLocalContext() {
+    _invalidateLocalContext(trigger = {}) {
+        const comparisonChanged = trigger.comparisonChanged === true;
+        const planChanged = trigger.planChanged === true;
+        if (
+            this._activeGitOperationSeq != null &&
+            !comparisonChanged &&
+            !planChanged
+        ) {
+            return;
+        }
         this._contextToken += 1;
+        this._revertOperationSeq = null;
         this._fileContentRequestSeq += 1;
         this._clearSelectedFileContent();
         this.lwcMergeSessionId = null;
@@ -2144,8 +4544,48 @@ export default class LwcMergeStage extends LightningElement {
             sealedIntegrityDigest: this.sealedIntegrityDigest,
             livePublication: this.livePublication,
             persistState: this.persistState,
-            completionEmitted: this.completionEmitted
+            completionEmitted: this.completionEmitted,
+            activeLoadingOwner: this._resolveActiveLoadingOwner(),
+            majorLoadingActive: this.showMajorLoadingOverlay,
+            majorLoadingMessage: this.majorLoadingMessage,
+            localWorkspaceLoadingActive: this.showLocalWorkspaceLoading,
+            fileContentLoadingActive: this.isLoadingFileContent
         };
+    }
+
+    @api
+    getLoadingDiagnostics() {
+        return {
+            major: this.majorLoadingPresentation,
+            localWorkspace: this.localWorkspaceLoadingPresentation,
+            fileContentLoading: this.isLoadingFileContent,
+            activeLoadingOwner: this._resolveActiveLoadingOwner()
+        };
+    }
+
+    _resolveActiveLoadingOwner() {
+        if (this.isReverting) {
+            return 'child_isReverting';
+        }
+        if (this.isPersisting) {
+            return 'child_isPersisting';
+        }
+        if (this.isPublishing) {
+            return 'child_isPublishing';
+        }
+        if (this.isSealing) {
+            return 'child_isSealing';
+        }
+        if (this.isCreatingSession) {
+            return 'child_isCreatingSession';
+        }
+        if (this.isPreviewing) {
+            return 'child_isPreviewing';
+        }
+        if (this._gitMutationPendingDispatched) {
+            return 'child_gitMutationPendingDispatched';
+        }
+        return null;
     }
 
     @api

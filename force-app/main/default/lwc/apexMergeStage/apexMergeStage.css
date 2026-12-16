@@ -832,3 +832,751 @@
         width: 100%;
     }
 }
+
+/* —— Published / restored Git file review —— */
+.git-published-success-card {
+    background: var(--apex-card-bg);
+    border: 1px solid var(--apex-border);
+    border-left: 4px solid var(--apex-success);
+    border-radius: var(--apex-radius-sm);
+    padding: 1rem 1.125rem;
+    box-shadow: 0 1px 2px rgba(23, 37, 84, 0.04);
+}
+
+.git-published-success-card_revert {
+    border-left-color: var(--apex-warning);
+}
+
+.git-published-success-card__title {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--apex-navy);
+    margin: 0 0 0.35rem;
+}
+
+.git-published-success-card__detail {
+    font-size: 0.8125rem;
+    color: var(--apex-text-secondary);
+    margin: 0 0 0.75rem;
+    line-height: 1.45;
+}
+
+.git-published-success-card__meta {
+    display: grid;
+    gap: 0.35rem 1.25rem;
+    margin: 0;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+}
+
+.git-published-success-card__meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.5rem;
+    align-items: baseline;
+    font-size: 0.8125rem;
+}
+
+.git-published-success-card__meta-row dt {
+    color: var(--apex-text-secondary);
+    font-weight: 500;
+    margin: 0;
+}
+
+.git-published-success-card__meta-row dd {
+    margin: 0;
+    color: var(--apex-text);
+    font-weight: 600;
+}
+
+.git-published-success-card__meta-row code {
+    font-family: var(--apex-font-mono);
+    font-size: 0.78rem;
+    background: var(--apex-nav-hover);
+    padding: 0.1rem 0.35rem;
+    border-radius: var(--apex-radius-sm);
+}
+
+.git-published-review {
+    margin-top: 0.75rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius);
+    background: var(--apex-card-bg);
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(23, 37, 84, 0.06);
+}
+
+.git-published-review__header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.875rem 1rem;
+    border-bottom: 1px solid var(--apex-border);
+    background: var(--apex-nav-hover);
+}
+
+.git-published-review__title {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--apex-navy);
+    margin: 0;
+}
+
+.git-published-review__subtitle {
+    font-size: 0.75rem;
+    color: var(--apex-text-secondary);
+    margin: 0.2rem 0 0;
+}
+
+.git-published-review__hint,
+.git-published-review__placeholder {
+    font-size: 0.8125rem;
+    color: var(--apex-text-secondary);
+    padding: 0.75rem 1rem;
+    margin: 0;
+}
+
+.git-published-review__error {
+    font-size: 0.8125rem;
+    color: var(--apex-danger);
+    padding: 0.5rem 1rem;
+    margin: 0;
+}
+
+.git-published-review__truncated {
+    font-size: 0.75rem;
+    color: var(--apex-warning);
+    background: rgba(183, 121, 31, 0.08);
+    padding: 0.45rem 1rem;
+    margin: 0;
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.git-published-review__layout {
+    display: grid;
+    grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr);
+    min-height: 14rem;
+}
+
+@media (max-width: 47.99rem) {
+    .git-published-review__layout {
+        grid-template-columns: 1fr;
+    }
+}
+
+.git-published-review__explorer {
+    border-right: 1px solid var(--apex-border);
+    background: var(--apex-nav-hover);
+    max-height: 22rem;
+    overflow: auto;
+}
+
+.git-published-review__explorer-head {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--apex-text-secondary);
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--apex-border);
+}
+
+.git-published-review__file-list {
+    list-style: none;
+    margin: 0;
+    padding: 0.35rem 0;
+}
+
+.git-published-review__file-item {
+    margin: 0;
+}
+
+.git-published-review__file {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: 100%;
+    text-align: left;
+    padding: 0.4rem 0.65rem;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    font-size: 0.8125rem;
+    color: var(--apex-text);
+    border-radius: 0;
+    transition: background 0.15s ease;
+}
+
+.git-published-review__file:hover {
+    background: rgba(70, 95, 255, 0.06);
+}
+
+.git-published-review__file:focus-visible {
+    outline: 2px solid var(--apex-accent);
+    outline-offset: -2px;
+}
+
+.git-published-review__file_selected {
+    background: var(--apex-nav-selected);
+    box-shadow: inset 3px 0 0 var(--apex-accent);
+}
+
+.git-published-review__fname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--apex-font-mono);
+    font-size: 0.75rem;
+}
+
+.git-published-review__icon {
+    flex-shrink: 0;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 3px;
+    background: var(--apex-border);
+}
+
+.git-published-review__icon[data-icon='apex'] {
+    background: #0176d3;
+}
+
+.git-published-review__icon[data-icon='javascript'] {
+    background: #ca8a04;
+}
+
+.git-published-review__icon[data-icon='html'] {
+    background: #ea580c;
+}
+
+.git-published-review__icon[data-icon='css'] {
+    background: #2563eb;
+}
+
+.git-published-review__icon[data-icon='xml'] {
+    background: #64748b;
+}
+
+.git-published-review__status_added,
+.git-published-review__status_modified,
+.git-published-review__status_deleted,
+.git-published-review__status_unchanged {
+    font-size: 0.625rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    padding: 0.1rem 0.35rem;
+    border-radius: 999px;
+    flex-shrink: 0;
+}
+
+.git-published-review__status_added {
+    color: var(--apex-success);
+    background: rgba(22, 133, 107, 0.12);
+}
+
+.git-published-review__status_modified {
+    color: var(--apex-warning);
+    background: rgba(183, 121, 31, 0.12);
+}
+
+.git-published-review__status_deleted {
+    color: var(--apex-danger);
+    background: rgba(194, 65, 75, 0.1);
+}
+
+.git-published-review__status_unchanged {
+    color: var(--apex-text-secondary);
+    background: var(--apex-nav-hover);
+}
+
+.git-published-review__viewer {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 14rem;
+}
+
+.git-published-review__viewer-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--apex-border);
+    background: #0f1419;
+}
+
+.git-published-review__viewer-title {
+    font-family: var(--apex-font-mono);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: #f8fafc;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.git-published-review__readonly {
+    font-size: 0.6875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--apex-code-muted);
+}
+
+.git-published-review__viewer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-left: auto;
+}
+
+.git-published-review__code-surface {
+    flex: 1;
+    min-height: 10rem;
+    max-height: 20rem;
+    overflow: hidden;
+    font-family: var(--apex-font-mono);
+    font-size: 0.75rem;
+    line-height: 1.5;
+}
+
+.git-published-review__code-surface_dark {
+    background: var(--apex-code-surface);
+    color: var(--apex-code-text);
+}
+
+.git-published-review__code-surface_light {
+    background: #f8fafc;
+    color: #1e293b;
+}
+
+.git-published-review__code-surface_light .git-published-review__gutter {
+    background: #e2e8f0;
+    color: #64748b;
+}
+
+.git-published-review__code-scroll {
+    overflow: auto;
+    max-height: 20rem;
+    padding: 0.35rem 0;
+}
+
+.git-published-review__line {
+    display: flex;
+    white-space: pre;
+}
+
+.git-published-review__gutter {
+    flex-shrink: 0;
+    width: 3rem;
+    text-align: right;
+    padding: 0 0.65rem 0 0.35rem;
+    user-select: none;
+    color: var(--apex-code-muted);
+    background: #1f2937;
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.git-published-review__text {
+    flex: 1;
+    padding: 0 0.75rem;
+    min-width: max-content;
+}
+
+/* AI Merge Summary panel */
+.merge-ai-summary {
+    position: relative;
+    margin: 0;
+    padding: 0.875rem 1rem;
+    border-bottom: 1px solid var(--apex-border);
+    background: #ffffff;
+}
+
+.merge-ai-summary__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.merge-ai-summary__intro {
+    display: flex;
+    gap: 0.65rem;
+    align-items: flex-start;
+}
+
+.merge-ai-summary__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 8px;
+    background: rgba(70, 95, 255, 0.12);
+    color: var(--apex-accent);
+}
+
+.merge-ai-summary__title {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--apex-navy);
+}
+
+.merge-ai-summary__subtitle {
+    margin: 0.2rem 0 0;
+    font-size: 0.75rem;
+    color: var(--apex-text-secondary);
+    line-height: 1.45;
+}
+
+.merge-ai-summary__controls {
+    display: grid;
+    gap: 0.65rem;
+    margin-top: 0.75rem;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+    align-items: end;
+}
+
+.merge-ai-summary__generate {
+    justify-self: start;
+}
+
+.merge-ai-summary__loading-panel {
+    position: relative;
+    margin-top: 0.75rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius-sm, 0.5rem);
+    background: #ffffff;
+}
+
+.merge-ai-summary__loading-inner {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+}
+
+.merge-ai-summary__spinner {
+    position: relative;
+    flex-shrink: 0;
+    margin-top: 0.15rem;
+}
+
+.merge-ai-summary__loading-copy {
+    flex: 1;
+    min-width: 0;
+}
+
+.merge-ai-summary__loading-title {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--apex-navy);
+}
+
+.merge-ai-summary__loading-detail {
+    margin: 0.25rem 0 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--apex-text-secondary);
+}
+
+.merge-ai-summary__error {
+    margin: 0.5rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--apex-danger);
+}
+
+.merge-ai-summary__notice {
+    margin: 0 0 0.65rem;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--apex-radius-sm);
+    background: rgba(183, 121, 31, 0.1);
+    color: var(--apex-warning);
+    font-size: 0.75rem;
+    line-height: 1.45;
+}
+
+.merge-ai-summary__body {
+    margin-top: 0.65rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--apex-border);
+}
+
+.merge-ai-summary__section + .merge-ai-summary__section {
+    margin-top: 0.75rem;
+}
+
+.merge-ai-summary__report {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+}
+
+.merge-ai-summary__section-title {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0 0 0.35rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--apex-navy);
+}
+
+.merge-ai-summary__section-title_nested {
+    font-size: 0.8125rem;
+    color: var(--apex-text);
+}
+
+.merge-ai-summary__section_lead .merge-ai-summary__prose {
+    font-size: 0.875rem;
+}
+
+.merge-ai-summary__prose {
+    margin: 0 0 0.5rem;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    color: var(--apex-text);
+    white-space: pre-wrap;
+}
+
+.merge-ai-summary__prose:last-child {
+    margin-bottom: 0;
+}
+
+.merge-ai-summary__disclaimer {
+    margin: 0.75rem 0 0;
+    font-size: 0.75rem;
+    color: var(--apex-text-secondary);
+    line-height: 1.45;
+}
+
+.merge-ai-summary__meta {
+    margin: 0.5rem 0 0;
+    font-size: 0.6875rem;
+    color: var(--apex-text-secondary);
+}
+
+.merge-ai-summary__facts {
+    display: grid;
+    gap: 0.35rem;
+    margin: 0 0 0.65rem;
+    font-size: 0.75rem;
+}
+
+.merge-ai-summary__fact-row {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.merge-ai-summary__fact-row dt {
+    color: var(--apex-text-secondary);
+    min-width: 6rem;
+}
+
+.merge-ai-summary__fact-row dd {
+    margin: 0;
+    color: var(--apex-text);
+    font-weight: 500;
+}
+
+.merge-ai-summary__context-badge {
+    margin: 0.25rem 0 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--apex-text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.merge-ai-summary__stat-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0 0 0.75rem;
+    padding: 0;
+    list-style: none;
+}
+
+.merge-ai-summary__stat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.6rem;
+    border: 1px solid var(--apex-border);
+    border-radius: 999px;
+    background: var(--apex-surface-alt);
+}
+
+.merge-ai-summary__stat-chip-label {
+    font-size: 0.75rem;
+    color: var(--apex-text-secondary);
+}
+
+.merge-ai-summary__stat-chip-value {
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.merge-ai-summary__section-icon {
+    margin-right: 0.35rem;
+    vertical-align: middle;
+}
+
+.merge-ai-summary_pre-merge {
+    border: 1px solid var(--apex-border);
+    border-radius: 0.5rem;
+    padding: 0.75rem 1rem;
+    background: var(--apex-surface-alt);
+}
+
+.merge-ai-summary__empty-hint {
+    margin: 0.5rem 0 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--apex-text-secondary, #3e3e3c);
+}
+
+.merge-ai-summary__error-wrap {
+    margin-top: 0.5rem;
+}
+
+.merge-ai-summary__report-meta {
+    margin: 0 0 0.75rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius-sm, 0.5rem);
+    background: #ffffff;
+}
+
+.merge-ai-summary__meta-row {
+    display: grid;
+    grid-template-columns: minmax(4.5rem, 6rem) 1fr;
+    gap: 0.5rem;
+    margin-bottom: 0.25rem;
+    font-size: 0.8125rem;
+}
+
+.merge-ai-summary__meta-row dt {
+    font-weight: 600;
+    color: var(--apex-text-secondary, #3e3e3c);
+}
+
+.merge-ai-summary__meta-row dd {
+    margin: 0;
+    word-break: break-word;
+}
+
+.merge-ai-summary__wrap {
+    overflow-wrap: anywhere;
+}
+
+.merge-ai-summary__section_emphasis {
+    border-left: 3px solid var(--lwc-brandAccessible, #0176d3);
+    padding: 0.5rem 0.65rem 0.5rem 0.75rem;
+    background: rgba(1, 118, 211, 0.04);
+    border-radius: 0.25rem;
+}
+
+.merge-ai-summary__change-details {
+    border: 1px solid var(--apex-border);
+    border-radius: var(--apex-radius-sm, 0.5rem);
+    background: #ffffff;
+    padding: 0.35rem 0.65rem 0.5rem;
+}
+
+.merge-ai-summary__change-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--apex-navy);
+    list-style: none;
+}
+
+.merge-ai-summary__change-summary::-webkit-details-marker {
+    display: none;
+}
+
+.merge-ai-summary__change-body {
+    margin-top: 0.5rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--apex-border);
+}
+
+.merge-ai-summary__section-content {
+    margin-top: 0.35rem;
+}
+
+.merge-ai-summary__list {
+    margin: 0.25rem 0 0.5rem 1.1rem;
+    padding: 0;
+}
+
+.merge-ai-summary__list-item {
+    margin-bottom: 0.25rem;
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+.merge-ai-summary__fallback-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+    color: var(--apex-text-secondary, #3e3e3c);
+    margin: 0 0 0.35rem;
+}
+
+/* Viewport-centered merge operation overlay (aligned with lwcMergeStage). */
+.apex-inspection-banner {
+    border-left: 3px solid var(--lwc-brandAccessible, #0176d3);
+}
+
+.apex-merge-viewport-load {
+    position: fixed;
+    inset: 0;
+    z-index: 9000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    pointer-events: auto;
+}
+
+.apex-merge-viewport-load__scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.38);
+}
+
+.apex-merge-viewport-load__card {
+    position: relative;
+    z-index: 1;
+    max-width: 22rem;
+    width: 100%;
+    padding: 1.25rem 1.5rem;
+    border-radius: 10px;
+    background: var(--apex-card-bg, #ffffff);
+    border: 1px solid var(--apex-border, #e2e8f0);
+    box-shadow: 0 8px 24px rgba(23, 37, 84, 0.12);
+    text-align: center;
+}
+
+.apex-merge-viewport-load__message {
+    margin: 0.75rem 0 0;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--apex-navy, #172554);
+}

@@ -3,6 +3,14 @@
  */
 
 import { requiresLwcMergePhase } from './lwcMergeEligibility';
+import { shouldEnforcePublicationRecovery } from './publicationRecoveryModel';
+import { usesSimplifiedGitWorkspaceHandoff } from './preparedSourceHandoff';
+import {
+    isCombinedSourceRecoveryGrantActive,
+    readCombinedSourceRecoveryRecord,
+    requiresCombinedSourceRecoveryVerification,
+    resolveEffectiveReadinessSuspension
+} from './combinedSourceRecovery';
 import {
     PUBLISH_STATE,
     REVERT_STATE,
@@ -13,6 +21,158 @@ import {
 } from 'c/lwcMergePublicationModel';
 
 export const DEPLOYMENT_BINDING_METADATA_KEY = 'deploymentBindingMetadata';
+
+/**
+ * Apex manifest binding is required only after participatory completion.
+ */
+export function requiresApexManifestBinding(state) {
+    return state?.mergePhaseStatus === 'COMPLETE';
+}
+
+/**
+ * Publication-risk indicators that block unbound deployment even when phase is SKIPPED.
+ */
+export function usesSimplifiedLwcGitHandoff(state) {
+    return usesSimplifiedGitWorkspaceHandoff(state);
+}
+
+export function hasLwcPublicationSafetyBlock(state) {
+    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+        return false;
+    }
+    if (state?.lwcGitMutationInFlight === true) {
+        return true;
+    }
+    if (
+        state?.lwcDeploymentReadinessSuspended === true &&
+        state?.lwcMergePhaseStatus !== 'COMPLETE' &&
+        state?.stage4SubPhase === 'MERGE'
+    ) {
+        return true;
+    }
+    if (state?.lwcMergePhaseStatus === 'BLOCKED_INSPECTION') {
+        return true;
+    }
+    if (state?.stage4SubPhase === 'SELECT') {
+        return true;
+    }
+    if (
+        shouldEnforcePublicationRecovery(state) &&
+        !usesSimplifiedLwcGitHandoff(state)
+    ) {
+        return true;
+    }
+
+    if (state?.lwcMergePhaseStatus === 'SKIPPED') {
+        if (state?.lwcLiveCompletion) {
+            return true;
+        }
+        if (state?.lwcPersistedEnvelope) {
+            return true;
+        }
+        const hydration = state?.lwcPersistedHydration;
+        if (hydration?.suppressAutoSessionCreate === true) {
+            return true;
+        }
+        if (hydration?.complete === true) {
+            return true;
+        }
+        return false;
+    }
+
+    if (
+        state?.lwcMergePhaseStatus === 'COMPLETE' &&
+        !state?.lwcLiveCompletion
+    ) {
+        if (usesSimplifiedGitWorkspaceHandoff(state)) {
+            return false;
+        }
+        return true;
+    }
+
+    const live = state?.lwcLiveCompletion;
+    if (live && state?.lwcMergePhaseStatus !== 'SKIPPED') {
+        if (
+            live.publishState !== PUBLISH_STATE.PUBLISHED &&
+            live.publishState !== PUBLISH_STATE.NO_CHANGES
+        ) {
+            return true;
+        }
+        if (!isValidObservedRemoteHeadSha(live.observedRemoteHeadSha)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Eligible LWC metadata declined before any session; no publication evidence.
+ */
+export function isLwcSafelySkippedForUnboundDeployment(state) {
+    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+        return true;
+    }
+    if (state?.lwcMergePhaseStatus !== 'SKIPPED') {
+        return false;
+    }
+    return !hasLwcPublicationSafetyBlock(state);
+}
+
+/**
+ * Bound deployment path required (distinct from metadata eligibility).
+ */
+export function requiresLwcPublicationBinding(state) {
+    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+        return false;
+    }
+    if (isLwcSafelySkippedForUnboundDeployment(state)) {
+        return false;
+    }
+    if (
+        state?.lwcMergePhaseStatus === 'COMPLETE' &&
+        usesSimplifiedGitWorkspaceHandoff(state)
+    ) {
+        return false;
+    }
+    if (state?.lwcMergePhaseStatus === 'COMPLETE') {
+        return true;
+    }
+    if (state?.lwcLiveCompletion) {
+        return true;
+    }
+    if (state?.lwcPersistedHydration?.complete === true) {
+        return true;
+    }
+    if (state?.lwcPersistedEnvelope) {
+        return true;
+    }
+    return false;
+}
+
+export function resolveValidationContextBindingFlags(state) {
+    return {
+        apexMergeRequired: requiresApexManifestBinding(state),
+        lwcMergeRequired: requiresLwcPublicationBinding(state)
+    };
+}
+
+/**
+ * Bound LWC package / validation SHA — historical B for ordinary bound publish,
+ * verified D only when combined recovery grant is active.
+ */
+export function resolveLwcBoundTransportSourceCommitSha(state) {
+    const live = state?.lwcLiveCompletion || {};
+    const recovery = readCombinedSourceRecoveryRecord(state);
+    if (isCombinedSourceRecoveryGrantActive(state, recovery)) {
+        return recovery.verifiedDeploymentSourceCommitSha;
+    }
+    return (
+        live.preparedSourceCommitSha ||
+        live.observedRemoteHeadSha ||
+        null
+    );
+}
 
 export function buildMetadataScopeFingerprint(selectedMetadata) {
     const rows = Array.isArray(selectedMetadata) ? selectedMetadata : [];
@@ -31,6 +191,7 @@ export function buildMetadataScopeFingerprint(selectedMetadata) {
 
 export function buildValidationStartContext(state) {
     const live = state?.lwcLiveCompletion || {};
+    const bindingFlags = resolveValidationContextBindingFlags(state);
     return {
         capturedAt: new Date().toISOString(),
         validationRequestGeneration: state?.validationRequestGeneration ?? 0,
@@ -52,9 +213,17 @@ export function buildValidationStartContext(state) {
             live.integrityDigest ||
             state?.lwcManifestIntegrityDigest ||
             null,
-        requestedSourceCommitSha: live.observedRemoteHeadSha || null,
-        apexMergeRequired: state?.apexMergeRequired === true,
-        lwcMergeRequired: state?.lwcMergeRequired === true
+        requestedSourceCommitSha: bindingFlags.lwcMergeRequired
+            ? resolveLwcBoundTransportSourceCommitSha(state) || null
+            : null,
+        combinedSourceVerificationGrantId: isCombinedSourceRecoveryGrantActive(
+            state
+        )
+            ? readCombinedSourceRecoveryRecord(state)?.verificationGrantId ||
+              null
+            : null,
+        apexMergeRequired: bindingFlags.apexMergeRequired,
+        lwcMergeRequired: bindingFlags.lwcMergeRequired
     };
 }
 
@@ -133,7 +302,8 @@ export function validationStartContextMatchesLivePublication(context, state) {
     }
     if (
         context.requestedSourceCommitSha &&
-        live.observedRemoteHeadSha !== context.requestedSourceCommitSha
+        resolveLwcBoundTransportSourceCommitSha(state) !==
+            context.requestedSourceCommitSha
     ) {
         return false;
     }
@@ -141,17 +311,27 @@ export function validationStartContextMatchesLivePublication(context, state) {
 }
 
 export function isLwcValidationBindingStaleForDeployState(state) {
-    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+    if (!requiresLwcPublicationBinding(state)) {
         return false;
     }
 
     if (state?.lwcGitMutationInFlight === true) {
         return true;
     }
-    if (state?.lwcDeploymentReadinessSuspended === true) {
+    const readiness = resolveEffectiveReadinessSuspension(state);
+    if (readiness.apexSuspended || readiness.lwcSuspended) {
         return true;
     }
     if (!state?.lwcLiveCompletion) {
+        if (
+            usesSimplifiedGitWorkspaceHandoff(state) &&
+            state?.lwcValidationBindingRecord?.validationId &&
+            isValidObservedRemoteHeadSha(
+                state.lwcValidationBindingRecord?.backendValidatedSourceCommitSha
+            )
+        ) {
+            return false;
+        }
         return true;
     }
 
@@ -191,6 +371,29 @@ export function isLwcValidationBindingStaleForDeployState(state) {
     if (!record?.backendValidatedSourceCommitSha) {
         return true;
     }
+    if (requiresCombinedSourceRecoveryVerification(state)) {
+        const recovery = readCombinedSourceRecoveryRecord(state);
+        if (!isCombinedSourceRecoveryGrantActive(state, recovery)) {
+            return true;
+        }
+        const transportSha = String(
+            resolveLwcBoundTransportSourceCommitSha(state) || ''
+        )
+            .trim()
+            .toLowerCase();
+        const validatedSha = String(record.backendValidatedSourceCommitSha || '')
+            .trim()
+            .toLowerCase();
+        if (transportSha && validatedSha !== transportSha) {
+            return true;
+        }
+        if (
+            record.combinedSourceVerificationGrantId &&
+            recovery.verificationGrantId !== record.combinedSourceVerificationGrantId
+        ) {
+            return true;
+        }
+    }
     if (
         record.metadataScopeFingerprint &&
         state.metadataScopeFingerprint &&
@@ -203,7 +406,7 @@ export function isLwcValidationBindingStaleForDeployState(state) {
 }
 
 export function isLwcActualDeployBlockedState(state) {
-    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+    if (!requiresLwcPublicationBinding(state)) {
         return { blocked: false, reasons: [] };
     }
     const reasons = [];
@@ -221,7 +424,12 @@ export function isLwcActualDeployBlockedState(state) {
         reasons.push('missing_backend_validated_commit_evidence');
     }
   if (!state?.lwcLiveCompletion) {
-      reasons.push('missing_live_lwc_completion');
+      if (
+          !usesSimplifiedGitWorkspaceHandoff(state) ||
+          !state?.lwcValidationBindingRecord?.validationId
+      ) {
+          reasons.push('missing_live_lwc_completion');
+      }
   } else {
       const binding = state.lwcValidationBindingRecord;
       const live = state.lwcLiveCompletion;
@@ -230,6 +438,17 @@ export function isLwcActualDeployBlockedState(state) {
       }
       if (binding?.publicationId && live.publicationId !== binding.publicationId) {
           reasons.push('publication_identity_mismatch');
+      }
+  }
+  if (requiresCombinedSourceRecoveryVerification(state)) {
+      const recovery = readCombinedSourceRecoveryRecord(state);
+      if (!isCombinedSourceRecoveryGrantActive(state, recovery)) {
+          reasons.push('combined_source_recovery_inactive');
+      } else if (
+          record?.combinedSourceVerificationGrantId &&
+          recovery.verificationGrantId !== record.combinedSourceVerificationGrantId
+      ) {
+          reasons.push('combined_source_grant_mismatch');
       }
   }
   return { blocked: reasons.length > 0, reasons };
@@ -243,11 +462,12 @@ export function applyLwcFieldsToDeploymentPackage(
     if (!deploymentPackage || typeof deploymentPackage !== 'object') {
         return deploymentPackage;
     }
-    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+    if (!requiresLwcPublicationBinding(state)) {
         return deploymentPackage;
     }
     const live = state?.lwcLiveCompletion;
-    if (!live || !isValidObservedRemoteHeadSha(live.observedRemoteHeadSha)) {
+    const preparedSha = resolveLwcBoundTransportSourceCommitSha(state);
+    if (!live || !isValidObservedRemoteHeadSha(preparedSha)) {
         return deploymentPackage;
     }
     if (
@@ -263,14 +483,16 @@ export function applyLwcFieldsToDeploymentPackage(
         readPublicationManifestDigest(live);
 
     const next = { ...deploymentPackage };
-    next.sourceCommitSha = live.observedRemoteHeadSha;
-    next.lwcMergePublicationBinding = {
-        lwcMergeSessionId: live.lwcMergeSessionId,
-        lwcManifestId: live.lwcManifestId,
-        publicationId: live.publicationId,
-        manifestDigest,
-        lwcMergeBindingVersion: state.lwcMergeBindingVersion
-    };
+    next.sourceCommitSha = preparedSha.trim();
+    if (live.simplifiedGitWorkspaceHandoff !== true) {
+        next.lwcMergePublicationBinding = {
+            lwcMergeSessionId: live.lwcMergeSessionId,
+            lwcManifestId: live.lwcManifestId,
+            publicationId: live.publicationId,
+            manifestDigest,
+            lwcMergeBindingVersion: state.lwcMergeBindingVersion
+        };
+    }
 
     if (deploymentMode === 'DEPLOY') {
         const validationId = state?.lwcValidationBindingRecord?.validationId;
@@ -282,6 +504,58 @@ export function applyLwcFieldsToDeploymentPackage(
     return next;
 }
 
+/**
+ * Fail-closed admission before validation/deploy transport.
+ */
+export function assessDeploymentPackageLwcAdmission(
+    deploymentPackage,
+    state,
+    { deploymentMode } = {}
+) {
+    const bindingRequired = requiresLwcPublicationBinding(state);
+    if (!bindingRequired) {
+        return {
+            admitted: true,
+            bindingRequired: false,
+            reasons: [],
+            package: deploymentPackage
+        };
+    }
+
+    let pkg = applyLwcFieldsToDeploymentPackage(
+        deploymentPackage,
+        state,
+        { deploymentMode }
+    );
+    const reasons = [];
+    const simplified = usesSimplifiedGitWorkspaceHandoff(state);
+    if (!simplified && !pkg?.lwcMergePublicationBinding) {
+        reasons.push('missing_lwc_merge_publication_binding');
+    }
+    if (!isValidObservedRemoteHeadSha(pkg?.sourceCommitSha)) {
+        reasons.push('missing_or_invalid_source_commit_sha');
+    }
+    if (deploymentMode === 'DEPLOY' && !pkg?.validatedValidationId) {
+        reasons.push('missing_validated_validation_id');
+    }
+
+    if (reasons.length > 0) {
+        return {
+            admitted: false,
+            bindingRequired: true,
+            reasons,
+            package: pkg
+        };
+    }
+
+    return {
+        admitted: true,
+        bindingRequired: true,
+        reasons: [],
+        package: pkg
+    };
+}
+
 export function buildDeploymentBindingMetadata({
     validationStartContext,
     validationId,
@@ -289,7 +563,8 @@ export function buildDeploymentBindingMetadata({
     lwcMergeBindingVersion,
     lwcValidationBindingVersion,
     requestedSourceCommitSha,
-    backendValidatedSourceCommitSha
+    backendValidatedSourceCommitSha,
+    combinedSourceVerificationGrantId
 }) {
     const ctx = validationStartContext || {};
     return {
@@ -309,7 +584,11 @@ export function buildDeploymentBindingMetadata({
         metadataScopeFingerprint: ctx.metadataScopeFingerprint || null,
         comparisonId: ctx.comparisonId || null,
         deploymentPlanId: ctx.deploymentPlanId || null,
-        validationRequestGeneration: ctx.validationRequestGeneration ?? null
+        validationRequestGeneration: ctx.validationRequestGeneration ?? null,
+        combinedSourceVerificationGrantId:
+            combinedSourceVerificationGrantId ||
+            ctx.combinedSourceVerificationGrantId ||
+            null
     };
 }
 
@@ -475,7 +754,9 @@ export function evaluateAuthoritativeLwcValidationBinding({
         publicationId: ctx.publicationId,
         manifestDigest: ctx.manifestDigest,
         validationRequestGeneration: ctx.validationRequestGeneration,
-        lwcMergeBindingVersionAtValidation: ctx.lwcMergeBindingVersion
+        lwcMergeBindingVersionAtValidation: ctx.lwcMergeBindingVersion,
+        combinedSourceVerificationGrantId:
+            ctx.combinedSourceVerificationGrantId || null
     };
 
     return { establish: true, reasons: [], record };

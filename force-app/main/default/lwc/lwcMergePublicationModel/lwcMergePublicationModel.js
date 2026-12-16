@@ -2,6 +2,12 @@
  * Shared LWC publication / seal / completion contract (lwcMergeStage, migrationDashboard).
  */
 
+import {
+    isLwcPublicationDisplaySuccess,
+    isHistoricalGitWorkspaceResponse,
+    resolveLwcPreparedSourceCommitSha
+} from 'c/gitWorkspaceContract';
+
 export const SESSION_STATUS_SEALED = 'SEALED';
 
 export const PUBLISH_STATE = {
@@ -64,7 +70,32 @@ export function extractPublicationFromPayload(payload) {
     if (!payload || typeof payload !== 'object') {
         return null;
     }
-    return payload.publication || null;
+    return (
+        payload.publication ||
+        payload.publicationEvidence ||
+        null
+    );
+}
+
+/**
+ * Builds the assessment envelope used for live publication eligibility checks.
+ */
+export function buildLivePublicationAssessmentEnvelope(
+    livePublication,
+    lwcMergeSessionId
+) {
+    if (!livePublication) {
+        return { success: false, publication: null };
+    }
+    const sessionId = String(
+        lwcMergeSessionId || livePublication.lwcMergeSessionId || ''
+    ).trim();
+    return {
+        success: true,
+        publication: livePublication,
+        idempotent: livePublication.idempotent === true,
+        lwcMergeSessionId: sessionId
+    };
 }
 
 export const SHA256_DIGEST_PATTERN = /^[a-f0-9]{64}$/i;
@@ -245,7 +276,35 @@ export function isMutationTransportUncertain(payload) {
   return false;
 }
 
+/**
+ * Simplified Git workspace publication success (contract v333).
+ */
+export function assessSimplifiedGitWorkspacePublication(payload) {
+    if (!isLwcPublicationDisplaySuccess(payload)) {
+        const reasons = [];
+        if (isHistoricalGitWorkspaceResponse(payload)) {
+            reasons.push('historical_git_workspace_response');
+        }
+        if (!payload?.success) {
+            reasons.push('mutation_not_successful');
+        }
+        if (!payload?.gitWorkspaceStatus) {
+            reasons.push('missing_git_workspace_status');
+        }
+        return { eligible: false, reasons, publication: extractPublicationFromPayload(payload) };
+    }
+    return {
+        eligible: true,
+        reasons: [],
+        publication: extractPublicationFromPayload(payload),
+        preparedSourceCommitSha: resolveLwcPreparedSourceCommitSha(payload)
+    };
+}
+
 export function assessLivePublishCompletionEligibility(payload, options = {}) {
+    if (options?.useSimplifiedGitWorkspace === true) {
+        return assessSimplifiedGitWorkspacePublication(payload);
+    }
     const publication = extractPublicationFromPayload(payload);
     const reasons = [];
     const sealedDigest = options.sealedIntegrityDigest;
@@ -358,8 +417,103 @@ export function isRevertResponseConfirmed(payload) {
     if (!payload || payload.success === false) {
         return false;
     }
+    if (payload?.gitWorkspaceStatus?.mergeKind === 'LWC') {
+        return (
+            payload.gitWorkspaceStatus.remoteVerificationSucceeded === true &&
+            payload.gitWorkspaceStatus.historicalResponseOnly !== true &&
+            extractPublicationFromPayload(payload)?.revertState ===
+                REVERT_STATE.REVERTED
+        );
+    }
     const publication = extractPublicationFromPayload(payload);
     return publication?.revertState === REVERT_STATE.REVERTED;
+}
+
+export function isPublicationConfirmedReverted(publication) {
+    return publication?.revertState === REVERT_STATE.REVERTED;
+}
+
+/**
+ * Prevents a stale session-read publication from downgrading confirmed revert evidence.
+ */
+export function resolveAuthoritativePublicationUpdate(livePublication, incomingPublication) {
+    if (!incomingPublication || typeof incomingPublication !== 'object') {
+        return { updateLive: false, updateSessionPublic: false, live: livePublication };
+    }
+    if (isPublicationConfirmedReverted(livePublication)) {
+        if (!isPublicationConfirmedReverted(incomingPublication)) {
+            return {
+                updateLive: false,
+                updateSessionPublic: true,
+                sessionPublicationPublic: incomingPublication,
+                live: livePublication
+            };
+        }
+        const merged = {
+            ...livePublication,
+            ...incomingPublication,
+            revertState: REVERT_STATE.REVERTED
+        };
+        return {
+            updateLive: true,
+            updateSessionPublic: true,
+            live: merged,
+            sessionPublicationPublic: merged
+        };
+    }
+
+    const liveIsFresh = hasFreshRemoteVerification(livePublication);
+    const incomingIsFresh = hasFreshRemoteVerification(incomingPublication);
+    if (!livePublication) {
+        return {
+            updateLive: false,
+            updateSessionPublic: true,
+            sessionPublicationPublic: incomingPublication,
+            live: livePublication
+        };
+    }
+    if (!liveIsFresh && incomingIsFresh) {
+        return {
+            updateLive: false,
+            updateSessionPublic: true,
+            sessionPublicationPublic: incomingPublication,
+            live: livePublication
+        };
+    }
+    return { updateLive: false, updateSessionPublic: false, live: livePublication };
+}
+
+export function shouldShowLivePublicationCompletionBlockers(inspectionMode, publication) {
+    if (inspectionMode === true) {
+        return false;
+    }
+    if (isPublicationConfirmedReverted(publication)) {
+        return false;
+    }
+    return true;
+}
+
+export function buildInspectionPersistenceStatusLine({
+    inspectionMode,
+    persistState,
+    authoritativePersistenceKnown
+}) {
+    if (inspectionMode !== true) {
+        return null;
+    }
+    if (authoritativePersistenceKnown === true) {
+        return 'Salesforce manifest persistence is recorded for this completed merge (historical evidence).';
+    }
+    if (persistState === 'success') {
+        return 'Salesforce manifest persistence succeeded in this session view.';
+    }
+    if (persistState === 'failure') {
+        return 'Salesforce manifest persistence could not be confirmed in this session view.';
+    }
+    if (persistState === 'pending') {
+        return 'Saving authoritative manifest to deployment plan…';
+    }
+    return 'Salesforce persistence status is unverified in this inspection view.';
 }
 
 export function buildPublicationConfirmLines({
@@ -368,25 +522,38 @@ export function buildPublicationConfirmLines({
     sealedManifest,
     bundleCount,
     changedPathCount,
-    integrityDigest
+    integrityDigest,
+    fileCount
 }) {
     const identity = extractManifestIdentity(sealedManifest);
-    return [
-        `Merged result will be published to Git source branch: ${sourceBranch || '—'}.`,
-        `Destination branch used for comparison: ${destinationBranch || '—'}.`,
-        `Affected bundles in this merge: ${bundleCount ?? '—'}.`,
-        `Changed paths in sealed manifest: ${changedPathCount ?? '—'}.`,
-        `Sealed manifest: ${identity.lwcManifestId || '—'} (digest ${integrityDigest || identity.integrityDigest || '—'}).`,
-        'Publication updates Git on the source branch; it does not deploy Salesforce metadata directly.'
+    const lines = [
+        `The finalized merge result will be written to Git source branch ${sourceBranch || '—'}.`,
+        `Comparison used destination branch ${destinationBranch || '—'}.`,
+        `Bundles included: ${bundleCount ?? '—'}${fileCount != null ? ` (${fileCount} file(s) in preview)` : ''}.`,
+        `Changed paths in the sealed manifest: ${changedPathCount ?? '—'}.`,
+        'This action publishes merged files to Git only — it does not deploy metadata to Salesforce orgs.',
+        'After publication, continue with deployment review and validation on the deployment plan.',
+        'Manifest identity and digest are listed under Technical details for audit.'
     ];
+    if (identity.lwcManifestId || integrityDigest || identity.integrityDigest) {
+        lines.push(
+            `Sealed manifest ${identity.lwcManifestId || '—'} (digest ${integrityDigest || identity.integrityDigest || '—'}).`
+        );
+    }
+    return lines;
 }
 
-export function buildRevertConfirmLines() {
+export function buildRevertConfirmLines({ sourceBranch } = {}) {
+    const branchLine = sourceBranch
+        ? `Reverts the changes introduced by this merge publication on source branch ${sourceBranch}.`
+        : 'Reverts the changes introduced by this merge publication on the source branch.';
     return [
-        'This action reverses the LWC merge publication in Git on the source branch.',
-        'It does not perform Salesforce deployment rollback.',
-        'Unrelated Git changes are handled by backend revert safeguards.',
-        'A successful revert invalidates any prior merge completion for this session.'
+        branchLine,
+        'This is a Git-only action and is separate from Salesforce deployment rollback.',
+        'It does not undo metadata that was already deployed to a Salesforce org.',
+        'It does not reset the entire branch to an earlier unrelated commit.',
+        'Backend safeguards protect unrelated Git changes on the branch.',
+        'After a successful revert, start a new merge session before continuing with deployment when required.'
     ];
 }
 
@@ -437,6 +604,10 @@ export function publicationEligibilityReasonText(reasons) {
     return (reasons || []).map((code) => labels[code] || code).join(' ');
 }
 
+export const PUBLICATION_INTENT_STATE = {
+    FULLY_RECONCILED: 'FULLY_RECONCILED'
+};
+
 export function buildLwcMergeCompleteEventDetail({
     comparisonId,
     deploymentPlanId,
@@ -444,7 +615,13 @@ export function buildLwcMergeCompleteEventDetail({
     sealedManifest,
     publication,
     salesforcePersistenceConfirmed = true,
-    eventNonce
+    eventNonce,
+    publicationIntentReconciliation = null,
+    gitMutationOperationSeq = null,
+    simplifiedGitWorkspaceHandoff = false,
+    gitWorkspaceStatus = null,
+    preparedSourceCommitSha = null,
+    explicitContinueToDeploymentReview = false
 }) {
     const { lwcManifestId, integrityDigest } = extractManifestIdentity(sealedManifest);
     const manifestDigest = readPublicationManifestDigest(publication);
@@ -478,7 +655,20 @@ export function buildLwcMergeCompleteEventDetail({
             publication?.reconciliation?.destinationPinDrift ||
             null,
         salesforcePersistenceConfirmed: salesforcePersistenceConfirmed === true,
-        eventNonce
+        eventNonce,
+        publicationIntentReconciliation:
+            publicationIntentReconciliation || undefined,
+        gitMutationOperationSeq:
+            gitMutationOperationSeq != null
+                ? gitMutationOperationSeq
+                : undefined,
+        simplifiedGitWorkspaceHandoff: simplifiedGitWorkspaceHandoff === true,
+        gitWorkspaceAuthoritative: simplifiedGitWorkspaceHandoff === true,
+        gitWorkspaceStatus: gitWorkspaceStatus || undefined,
+        preparedSourceCommitSha:
+            preparedSourceCommitSha || observedRemoteHeadSha || undefined,
+        explicitContinueToDeploymentReview:
+            explicitContinueToDeploymentReview === true
     };
 }
 
@@ -526,8 +716,43 @@ export function validateLwcMergeCompleteEventDetail(
     if (detail.manifestDigest && detail.integrityDigest !== detail.manifestDigest) {
         reasons.push('manifest_digest_event_mismatch');
     }
+    if (
+        detail.publishState !== PUBLISH_STATE.PUBLISHED &&
+        detail.publishState !== PUBLISH_STATE.NO_CHANGES
+    ) {
+        reasons.push('publish_state_not_eligible');
+    }
+    if (detail.salesforcePersistenceConfirmed !== true) {
+        reasons.push('persistence_not_confirmed');
+    }
+
+    if (
+        detail.simplifiedGitWorkspaceHandoff === true ||
+        detail.gitWorkspaceAuthoritative === true
+    ) {
+        if (detail.explicitContinueToDeploymentReview !== true) {
+            reasons.push('explicit_continue_required');
+        }
+        const workspace = detail.gitWorkspaceStatus;
+        if (!workspace || workspace.remoteVerificationSucceeded !== true) {
+            reasons.push('git_workspace_not_verified');
+        }
+        if (workspace?.historicalResponseOnly === true) {
+            reasons.push('historical_git_workspace_only');
+        }
+        const prepared =
+            detail.preparedSourceCommitSha || detail.observedRemoteHeadSha;
+        if (!isValidObservedRemoteHeadSha(prepared)) {
+            reasons.push('missing_prepared_source_commit_sha');
+        }
+        return { valid: reasons.length === 0, reasons, detail };
+    }
+
     if (!isValidObservedRemoteHeadSha(detail.observedRemoteHeadSha)) {
         reasons.push('missing_or_invalid_observed_remote_head_sha');
+    }
+    if (detail.currentPathsVerified !== true) {
+        reasons.push('paths_not_verified_in_event');
     }
     if (detail.freshRemoteVerification !== true) {
         reasons.push('missing_fresh_remote_verification');
@@ -538,17 +763,19 @@ export function validateLwcMergeCompleteEventDetail(
     if (!destinationPinsAffirmativelyUnchanged(detail)) {
         reasons.push('destination_pin_not_unchanged');
     }
-    if (detail.salesforcePersistenceConfirmed !== true) {
-        reasons.push('persistence_not_confirmed');
-    }
-    if (detail.currentPathsVerified !== true) {
-        reasons.push('paths_not_verified_in_event');
-    }
-    if (
-        detail.publishState !== PUBLISH_STATE.PUBLISHED &&
-        detail.publishState !== PUBLISH_STATE.NO_CHANGES
-    ) {
-        reasons.push('publish_state_not_eligible');
+    const reconciliation = detail.publicationIntentReconciliation;
+    if (!reconciliation || typeof reconciliation !== 'object') {
+        reasons.push('missing_publication_intent_reconciliation');
+    } else {
+        if (reconciliation.success !== true) {
+            reasons.push('publication_intent_reconciliation_failed');
+        }
+        if (
+            reconciliation.intentState !==
+            PUBLICATION_INTENT_STATE.FULLY_RECONCILED
+        ) {
+            reasons.push('publication_intent_not_fully_reconciled');
+        }
     }
     return { valid: reasons.length === 0, reasons, detail };
 }

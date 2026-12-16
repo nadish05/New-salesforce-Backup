@@ -39,7 +39,8 @@ export function boundedContentReadResponse(options = {}) {
             proposed: options.proposed || {
                 availability: 'UNRESOLVED',
                 text: null
-            }
+            },
+            inspectionScope: options.inspectionScope
         }
     };
 }
@@ -364,18 +365,30 @@ export function sealSuccessPayload() {
     };
 }
 
+/** Live-like post-seal session: SEALED, readyToSeal still true, revision 4. */
+export function sealSuccessPayloadLiveLike() {
+    return {
+        success: true,
+        lwcMergeSessionId: 'lwc_sess_ui_1',
+        status: 'SEALED',
+        revision: 4,
+        manifest: { ...SEALED_MANIFEST }
+    };
+}
+
 export function verifiedPublishResponse() {
     return {
         success: true,
         lwcMergeSessionId: 'lwc_sess_ui_1',
         revision: 7,
         idempotent: false,
+        publishOperationId: 'lwc_pub_op_test',
         publication: {
             publishState: 'PUBLISHED',
             revertState: 'NOT_REVERTED',
             publicationId: 'pub-lwc-sess-ui-1',
             lwcMergeSessionId: 'lwc_sess_ui_1',
-            publishedCommitSha: 'c0ffeeabc123',
+            publishedCommitSha: OBSERVED_REMOTE_HEAD_SHA,
             observedRemoteHeadSha: OBSERVED_REMOTE_HEAD_SHA,
             manifestDigest: SEALED_MANIFEST.integrityDigest,
             currentPathsVerified: true,
@@ -386,6 +399,17 @@ export function verifiedPublishResponse() {
                 currentPathsVerified: true,
                 destinationPinDrift: { status: 'unchanged' }
             }
+        },
+        gitWorkspaceStatus: {
+            mergeKind: 'LWC',
+            sourceBranch: 'Gym',
+            publishOutcome: 'PUBLISHED',
+            publishedCommitSha: OBSERVED_REMOTE_HEAD_SHA,
+            observedRemoteHeadSha: OBSERVED_REMOTE_HEAD_SHA,
+            affectedPathCount: 1,
+            gitCommitCreated: true,
+            remoteVerificationSucceeded: true,
+            historicalResponseOnly: false
         }
     };
 }
@@ -412,6 +436,14 @@ export function verifiedNoChangesResponse() {
                 currentPathsVerified: true,
                 destinationPinDrift: { status: 'unchanged' }
             }
+        },
+        gitWorkspaceStatus: {
+            mergeKind: 'LWC',
+            publishOutcome: 'NO_CHANGES',
+            noGitChangesRequired: true,
+            remoteVerificationSucceeded: true,
+            observedRemoteHeadSha: OBSERVED_REMOTE_HEAD_SHA,
+            historicalResponseOnly: false
         }
     };
 }
@@ -483,6 +515,7 @@ export function publishOutcomeUncertainResponse() {
 }
 
 export function revertVerifiedResponse() {
+    const revertSha = 'cccccccccccccccccccccccccccccccccccccccc';
     return {
         success: true,
         revision: 8,
@@ -490,9 +523,17 @@ export function revertVerifiedResponse() {
         publication: {
             publishState: 'PUBLISHED',
             revertState: 'REVERTED',
-            revertCommitSha: 'revert_sha_1',
+            revertCommitSha: revertSha,
+            observedRemoteHeadSha: revertSha,
             freshRemoteVerification: true,
             verificationScope: 'fresh_remote_observation'
+        },
+        gitWorkspaceStatus: {
+            mergeKind: 'LWC',
+            publishOutcome: 'REVERTED',
+            publishedCommitSha: revertSha,
+            remoteVerificationSucceeded: true,
+            historicalResponseOnly: false
         }
     };
 }
@@ -646,3 +687,10 @@ export function e2ePreviewSessionPayload() {
         readiness: { readyToSeal: false }
     };
 }
+
+export const FULLY_RECONCILED_INTENT = {
+    success: true,
+    intentId: 'test-intent-id',
+    intentVersion: 2,
+    intentState: 'FULLY_RECONCILED'
+};

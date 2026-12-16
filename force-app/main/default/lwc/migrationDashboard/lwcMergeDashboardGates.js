@@ -13,6 +13,17 @@ import {
     assessPersistedLwcManifestHydration,
     validateLwcMergeCompleteEventDetail
 } from 'c/lwcMergePublicationModel';
+import {
+    hasLwcPublicationSafetyBlock,
+    isLwcSafelySkippedForUnboundDeployment,
+    requiresLwcPublicationBinding
+} from './lwcMergeDeploymentBinding';
+import { usesSimplifiedGitWorkspaceHandoff } from './preparedSourceHandoff';
+import { shouldEnforcePublicationRecovery } from './publicationRecoveryModel';
+import {
+    readApexDeploymentEvidenceSupersededMarker,
+    resolveEffectiveReadinessSuspension
+} from './combinedSourceRecovery';
 
 export function isLwcMergeGateActiveState(state) {
     const status = state?.lwcMergePhaseStatus;
@@ -50,6 +61,9 @@ export function shouldShowLwcMergeWorkspace(state) {
     if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
         return false;
     }
+    if (state?.lwcMergePhaseStatus === 'PENDING_APEX') {
+        return false;
+    }
     if (apexMergePendingForLwc(state)) {
         return false;
     }
@@ -59,7 +73,44 @@ export function shouldShowLwcMergeWorkspace(state) {
     if (state?.lwcGitMutationInFlight === true) {
         return true;
     }
-    return isLwcMergeGateActiveState(state) || state?.lwcMergePhaseStatus === 'IN_PROGRESS';
+    return state?.lwcMergePhaseStatus === 'IN_PROGRESS';
+}
+
+export function canShowViewApexMergeAction(state) {
+    if (!requiresApexMergePhase(state?.savedComparisonResults)) {
+        return false;
+    }
+    if (state?.mergePhaseStatus === 'SKIPPED' || state?.mergePhaseStatus === 'NOT_REQUIRED') {
+        return false;
+    }
+    const apexComplete = state?.mergePhaseStatus === 'COMPLETE';
+    const apexRemergeInProgress =
+        state?.apexPublicationReverted === true &&
+        state?.mergePhaseStatus === 'IN_PROGRESS';
+    if (!apexComplete && !apexRemergeInProgress) {
+        return false;
+    }
+    if (shouldEnforcePublicationRecovery(state)) {
+        return false;
+    }
+    if (state?.apexMergeInspectionMode === true) {
+        return false;
+    }
+    const sessionId =
+        state?.mergeSessionId ||
+        state?.apexMergeManifest?.historicalMergeSessionId ||
+        state?.apexMergeManifest?.mergeSessionId ||
+        null;
+    if (!sessionId) {
+        return false;
+    }
+    if (state?.lwcGitMutationInFlight === true) {
+        return false;
+    }
+    if (state?.deployCompleted === true) {
+        return false;
+    }
+    return true;
 }
 
 export function canShowViewLwcMergeAction(state) {
@@ -103,29 +154,111 @@ export function isLwcGitMutationBlockedByLifecycle(state) {
     return false;
 }
 
-export function isLwcDeploymentExecutionBlocked(state) {
+export const LWC_DEPLOYMENT_ACTION = {
+    SOURCE_VALIDATION: 'source_validation',
+    DEPLOYMENT_VALIDATION: 'deployment_validation',
+    DEPLOY: 'deploy'
+};
+
+export const LWC_ACTION_BLOCK_REASON = {
+    MERGE_GATE_ACTIVE: 'merge_gate_active',
+    GIT_MUTATION: 'git_mutation',
+    READINESS_SUSPENDED: 'readiness_suspended',
+    BLOCKED_INSPECTION: 'blocked_inspection',
+    PARTICIPATION_SELECT: 'participation_select',
+    PUBLICATION_SAFETY: 'publication_safety',
+    MISSING_LIVE_COMPLETION: 'missing_live_completion',
+    DEPLOY_BINDING_STALE: 'deploy_binding_stale'
+};
+
+function resolveSharedLwcExecutionBlockReason(state) {
     if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
-        return false;
+        return null;
     }
     if (state?.lwcGitMutationInFlight === true) {
-        return true;
+        return LWC_ACTION_BLOCK_REASON.GIT_MUTATION;
     }
-    if (state?.lwcDeploymentReadinessSuspended === true) {
-        return true;
+    const readiness = resolveEffectiveReadinessSuspension(state);
+    if (readiness.apexSuspended || readiness.lwcSuspended) {
+        return LWC_ACTION_BLOCK_REASON.READINESS_SUSPENDED;
+    }
+    const supersededMarker = readApexDeploymentEvidenceSupersededMarker(
+        state?.apexMergeManifest
+    );
+    if (
+        (state?.apexPublicationReverted === true &&
+            state?.apexManifestPersistenceUncertain === true) ||
+        (supersededMarker &&
+            state?.apexMergeManifest?.deploymentEvidenceSuperseded !== true)
+    ) {
+        return LWC_ACTION_BLOCK_REASON.PUBLICATION_SAFETY;
     }
     if (state?.lwcMergePhaseStatus === 'BLOCKED_INSPECTION') {
-        return true;
+        return LWC_ACTION_BLOCK_REASON.BLOCKED_INSPECTION;
+    }
+    if (state?.stage4SubPhase === 'SELECT') {
+        return LWC_ACTION_BLOCK_REASON.PARTICIPATION_SELECT;
     }
     if (isLwcMergeGateActiveState(state)) {
-        return true;
+        return LWC_ACTION_BLOCK_REASON.MERGE_GATE_ACTIVE;
     }
-    if (!state?.lwcLiveCompletion) {
-        return true;
+    if (isLwcSafelySkippedForUnboundDeployment(state)) {
+        return null;
     }
-    if (state?.lwcValidationBindingStaleForDeploy === true) {
-        return true;
+    if (hasLwcPublicationSafetyBlock(state)) {
+        return LWC_ACTION_BLOCK_REASON.PUBLICATION_SAFETY;
     }
-    return false;
+    if (
+        requiresLwcPublicationBinding(state) &&
+        !state?.lwcLiveCompletion
+    ) {
+        if (usesSimplifiedGitWorkspaceHandoff(state)) {
+            return null;
+        }
+        return LWC_ACTION_BLOCK_REASON.MISSING_LIVE_COMPLETION;
+    }
+    return null;
+}
+
+/**
+ * Source or initial deployment validation — publication evidence only, not Stage 5 binding.
+ */
+export function resolveLwcValidationActionBlockReason(state) {
+    return resolveSharedLwcExecutionBlockReason(state);
+}
+
+export function isLwcSourceValidationBlocked(state) {
+    return resolveLwcValidationActionBlockReason(state) !== null;
+}
+
+export function isLwcDeploymentValidationBlocked(state) {
+    return resolveLwcValidationActionBlockReason(state) !== null;
+}
+
+/**
+ * Deploy confirmation / initiation — requires current deployment validation binding.
+ */
+export function resolveLwcDeployActionBlockReason(state) {
+    const shared = resolveSharedLwcExecutionBlockReason(state);
+    if (shared) {
+        return shared;
+    }
+    if (
+        requiresLwcPublicationBinding(state) &&
+        state?.lwcValidationBindingStaleForDeploy === true
+    ) {
+        return LWC_ACTION_BLOCK_REASON.DEPLOY_BINDING_STALE;
+    }
+    return null;
+}
+
+export function isLwcDeployExecutionBlocked(state) {
+    return resolveLwcDeployActionBlockReason(state) !== null;
+}
+
+/** @deprecated alias — deploy execution semantics (includes binding staleness). */
+export function isLwcDeploymentExecutionBlocked(state) {
+    return isLwcDeployExecutionBlocked(state);
 }
 
 export function shouldSuppressLwcAutoSession(state) {
