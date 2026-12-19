@@ -1,7 +1,7 @@
 public with sharing class MethodMergeNoConflictDemo {
 
     public static String getGreeting() {
-        return 'Hello';
+        return 'Hello from Source Org';
     }
 
     public static Decimal calculateDiscount(Decimal amount) {
