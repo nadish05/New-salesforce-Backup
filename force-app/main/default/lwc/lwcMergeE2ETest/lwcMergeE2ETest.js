@@ -9,12 +9,10 @@ export default class LwcMergeE2ETest extends LightningElement {
         this.message = 'Hi from Destination Org!';
     }
 
-    
-
-    handleSelectedGreeting() {
-        this.message = 'You have selected Destination!';
-    }handleSourceGreeting() {
+    handleSourceGreeting() {
         this.message = 'Hi from Source Org!';
+    }handleSelectedGreeting() {
+        this.message = 'You have selected Destination!';
     }
 
     handleReset() {
