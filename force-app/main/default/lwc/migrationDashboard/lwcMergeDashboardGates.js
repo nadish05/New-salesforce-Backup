@@ -24,6 +24,12 @@ import {
     readApexDeploymentEvidenceSupersededMarker,
     resolveEffectiveReadinessSuspension
 } from './combinedSourceRecovery';
+import {
+    isOrdinaryCommitPinDeploymentEligible,
+    isRestoredSourceDeploymentEligible,
+    resolveApexMergeStepDisplayStatus,
+    resolveLwcMergeStepDisplayStatus
+} from './restoredSourceAdmission';
 
 export function isLwcMergeGateActiveState(state) {
     const status = state?.lwcMergePhaseStatus;
@@ -178,9 +184,17 @@ function resolveSharedLwcExecutionBlockReason(state) {
     if (state?.lwcGitMutationInFlight === true) {
         return LWC_ACTION_BLOCK_REASON.GIT_MUTATION;
     }
-    const readiness = resolveEffectiveReadinessSuspension(state);
-    if (readiness.apexSuspended || readiness.lwcSuspended) {
-        return LWC_ACTION_BLOCK_REASON.READINESS_SUSPENDED;
+    if (isOrdinaryCommitPinDeploymentEligible(state)) {
+        return null;
+    }
+    if (
+        !isOrdinaryCommitPinDeploymentEligible(state) &&
+        !isRestoredSourceDeploymentEligible(state)
+    ) {
+        const readiness = resolveEffectiveReadinessSuspension(state);
+        if (readiness.apexSuspended || readiness.lwcSuspended) {
+            return LWC_ACTION_BLOCK_REASON.READINESS_SUSPENDED;
+        }
     }
     const supersededMarker = readApexDeploymentEvidenceSupersededMarker(
         state?.apexMergeManifest
@@ -274,10 +288,10 @@ export function mergeStepSummaries(state) {
     const lwcRequired = requiresLwcMergePhase(state?.savedComparisonResults);
 
     const apexStatus = apexRequired
-        ? state?.mergePhaseStatus || 'IN_PROGRESS'
+        ? resolveApexMergeStepDisplayStatus(state)
         : 'NOT_REQUIRED';
     const lwcStatus = lwcRequired
-        ? state?.lwcMergePhaseStatus || 'IN_PROGRESS'
+        ? resolveLwcMergeStepDisplayStatus(state)
         : 'NOT_REQUIRED';
 
     return { apexRequired, lwcRequired, apexStatus, lwcStatus };

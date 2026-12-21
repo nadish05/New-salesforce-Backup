@@ -9,6 +9,25 @@ import { normalizePersistedPublicationRecovery } from './publicationRecoveryMode
 export const PARTICIPATION_PERSISTENCE_VERSION = 1;
 export const PARTICIPATION_REVIEW_SIDECAR_KEY = '_stage4MergeParticipation';
 
+export function normalizeActiveMergeSessionId(value) {
+    const normalized = String(value || '').trim();
+    return normalized || null;
+}
+
+export function shouldPersistActiveApexMergeSessionId(mergePhaseStatus) {
+    return mergePhaseStatus === 'IN_PROGRESS';
+}
+
+export function shouldPersistActiveLwcMergeSessionId(
+    lwcMergePhaseStatus,
+    lwcPublicationRecoveryRequired
+) {
+    if (lwcPublicationRecoveryRequired === true) {
+        return false;
+    }
+    return lwcMergePhaseStatus === 'IN_PROGRESS';
+}
+
 export function buildPersistedParticipationRecord({
     comparisonId,
     deploymentPlanId,
@@ -18,8 +37,19 @@ export function buildPersistedParticipationRecord({
     lwcMergePhaseStatus,
     lwcPublicationRecoveryRequired,
     lwcRecoverySessionId,
-    lwcRecoveryReason
+    lwcRecoveryReason,
+    activeApexMergeSessionId = null,
+    activeLwcMergeSessionId = null
 }) {
+    const activeApex = shouldPersistActiveApexMergeSessionId(mergePhaseStatus)
+        ? normalizeActiveMergeSessionId(activeApexMergeSessionId)
+        : null;
+    const activeLwc = shouldPersistActiveLwcMergeSessionId(
+        lwcMergePhaseStatus,
+        lwcPublicationRecoveryRequired
+    )
+        ? normalizeActiveMergeSessionId(activeLwcMergeSessionId)
+        : null;
     return {
         version: PARTICIPATION_PERSISTENCE_VERSION,
         scopeKey: buildParticipationDecisionScopeKey(
@@ -39,7 +69,73 @@ export function buildPersistedParticipationRecord({
                 lwcRecoverySessionId
             })?.lwcPublicationRecoveryRequired === true,
         lwcRecoverySessionId: lwcRecoverySessionId || null,
-        lwcRecoveryReason: lwcRecoveryReason || null
+        lwcRecoveryReason: lwcRecoveryReason || null,
+        activeApexMergeSessionId: activeApex,
+        activeLwcMergeSessionId: activeLwc
+    };
+}
+
+/**
+ * Restores in-progress active session identity only (not manifest or recovery ids).
+ */
+export function resolveHydratedActiveMergeSessionIdentity(
+    participationRecord,
+    {
+        comparisonId,
+        deploymentPlanId,
+        mergeScopeKey,
+        lwcMergeScopeKey,
+        mergePhaseStatus,
+        lwcMergePhaseStatus,
+        apexMergeInspectionMode,
+        lwcMergeInspectionMode,
+        lwcPublicationRecoveryRequired
+    }
+) {
+    const cleared = {
+        activeApexMergeSessionId: null,
+        activeLwcMergeSessionId: null
+    };
+    if (
+        !isPersistedParticipationScopeValid(participationRecord, {
+            comparisonId,
+            deploymentPlanId,
+            mergeScopeKey,
+            lwcMergeScopeKey
+        })
+    ) {
+        return cleared;
+    }
+    if (apexMergeInspectionMode === true || lwcMergeInspectionMode === true) {
+        return cleared;
+    }
+    if (lwcPublicationRecoveryRequired === true) {
+        return {
+            ...cleared,
+            activeLwcMergeSessionId: null
+        };
+    }
+
+    const activeApex =
+        shouldPersistActiveApexMergeSessionId(mergePhaseStatus) &&
+        mergePhaseStatus === participationRecord.mergePhaseStatus
+            ? normalizeActiveMergeSessionId(
+                  participationRecord.activeApexMergeSessionId
+              )
+            : null;
+    const activeLwc =
+        shouldPersistActiveLwcMergeSessionId(
+            lwcMergePhaseStatus,
+            lwcPublicationRecoveryRequired
+        ) && lwcMergePhaseStatus === participationRecord.lwcMergePhaseStatus
+            ? normalizeActiveMergeSessionId(
+                  participationRecord.activeLwcMergeSessionId
+              )
+            : null;
+
+    return {
+        activeApexMergeSessionId: activeApex,
+        activeLwcMergeSessionId: activeLwc
     };
 }
 

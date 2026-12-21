@@ -12,6 +12,7 @@ import {
     readCombinedSourceRecoveryRecord,
     requiresCombinedSourceRecoveryVerification
 } from './combinedSourceRecovery';
+import { resolveRestoredSourceCommitSha } from './restoredSourceAdmission';
 function apexManifestBlocksDeployablePreparedSha(manifest) {
     if (!manifest || typeof manifest !== 'object') {
         return true;
@@ -99,6 +100,10 @@ export function resolvePreparedSourceCommitSha(state) {
     if (!requiresPreparedSourceHandoff(state)) {
         return null;
     }
+    const restoredSha = resolveRestoredSourceCommitSha(state);
+    if (restoredSha) {
+        return restoredSha;
+    }
     const recoveryRecord = readCombinedSourceRecoveryRecord(state);
     if (isCombinedSourceRecoveryGrantActive(state, recoveryRecord)) {
         return firstValidSha([recoveryRecord.verifiedDeploymentSourceCommitSha]);
@@ -146,6 +151,9 @@ export function resolvePreparedSourceCommitSha(state) {
  */
 export function applyPreparedSourceHandoff(deploymentPackage, state) {
     if (!deploymentPackage || typeof deploymentPackage !== 'object') {
+        return deploymentPackage;
+    }
+    if (resolveRestoredSourceCommitSha(state)) {
         return deploymentPackage;
     }
     const recovery = readCombinedSourceRecoveryRecord(state);

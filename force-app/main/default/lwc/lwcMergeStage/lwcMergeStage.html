@@ -287,6 +287,17 @@
                             </lightning-button>
                         </div>
                     </template>
+                    <template if:true={showRecreateMergeSessionAfterRevert}>
+                        <div class="slds-m-top_small">
+                            <lightning-button
+                                label="Recreate Merge Session"
+                                variant="brand"
+                                class="slds-m-left_x-small"
+                                onclick={handleRecreateMergeSessionFromCard}
+                                disabled={isRecreateMergeSessionFromCardDisabled}>
+                            </lightning-button>
+                        </div>
+                    </template>
                 </template>
             </section>
 
@@ -386,15 +397,18 @@
                                 </template>
                                 <template if:true={mergeAiPanelDisplay.showStructured}>
                                     <div class="merge-ai-summary__report">
-                                        <template for:each={mergeAiPanelDisplay.sectionGroups} for:item="group">
-                                            <template if:true={group.isChangeDetails}>
-                                                <details key={group.key} class="merge-ai-summary__change-details">
-                                                    <summary class="merge-ai-summary__change-summary">
-                                                        <lightning-icon icon-name={group.icon} size="xx-small" class="merge-ai-summary__section-icon" alternative-text=""></lightning-icon>
-                                                        {group.title}
-                                                    </summary>
-                                                    <div class="merge-ai-summary__change-body">
-                                                        <template for:each={group.sections} for:item="section">
+                                        <template if:true={mergeAiPanelDisplay.showStandaloneWhatChanged}>
+                                            <details class="merge-ai-summary__change-details" open>
+                                                <summary class="merge-ai-summary__change-summary">
+                                                    <lightning-icon icon-name="utility:bundle_config" size="xx-small" class="merge-ai-summary__section-icon" alternative-text=""></lightning-icon>
+                                                    What changed
+                                                </summary>
+                                                <div class="merge-ai-summary__change-body">
+                                                    <template if:true={mergeAiPanelDisplay.whatChanged.showVisualPanel}>
+                                                        <c-merge-ai-what-changed-cards summary-identity={mergeAiPanelDisplay.whatChanged.summaryIdentity} presentation={mergeAiPanelDisplay.whatChanged.presentation} show-recorded-decisions={mergeAiPanelDisplay.whatChanged.showRecordedDecisions}></c-merge-ai-what-changed-cards>
+                                                    </template>
+                                                    <template if:true={mergeAiPanelDisplay.whatChanged.showInlineChangeProse}>
+                                                        <template for:each={mergeAiPanelDisplay.whatChanged.proseSections} for:item="section">
                                                             <section key={section.key} class={section.sectionClass}>
                                                                 <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
                                                                 <div class="merge-ai-summary__section-content">
@@ -412,6 +426,89 @@
                                                                     </template>
                                                                 </div>
                                                             </section>
+                                                        </template>
+                                                    </template>
+                                                </div>
+                                            </details>
+                                        </template>
+                                        <template for:each={mergeAiPanelDisplay.sectionGroups} for:item="group">
+                                            <template if:true={group.isChangeDetails}>
+                                                <details key={group.key} class="merge-ai-summary__change-details">
+                                                    <summary class="merge-ai-summary__change-summary">
+                                                        <lightning-icon icon-name={group.icon} size="xx-small" class="merge-ai-summary__section-icon" alternative-text=""></lightning-icon>
+                                                        {group.title}
+                                                    </summary>
+                                                    <div class="merge-ai-summary__change-body">
+                                                        <template if:true={mergeAiPanelDisplay.whatChanged.showVisualPanel}>
+                                                            <c-merge-ai-what-changed-cards summary-identity={mergeAiPanelDisplay.whatChanged.summaryIdentity} presentation={mergeAiPanelDisplay.whatChanged.presentation} show-recorded-decisions={mergeAiPanelDisplay.whatChanged.showRecordedDecisions}></c-merge-ai-what-changed-cards>
+                                                        </template>
+                                                        <template if:true={mergeAiPanelDisplay.whatChanged.showDetailedExplanation}>
+                                                            <details class="merge-ai-summary__nested-details">
+                                                                <summary class="merge-ai-summary__nested-summary">Detailed explanation</summary>
+                                                                <div class="merge-ai-summary__nested-body">
+                                                                    <template for:each={mergeAiPanelDisplay.whatChanged.proseSections} for:item="section">
+                                                                        <section key={section.key} class={section.sectionClass}>
+                                                                            <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
+                                                                            <div class="merge-ai-summary__section-content">
+                                                                                <template for:each={section.contentBlocks} for:item="block">
+                                                                                    <template if:true={block.isParagraph}>
+                                                                                        <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                                    </template>
+                                                                                    <template if:true={block.isList}>
+                                                                                        <ul key={block.key} class="merge-ai-summary__list">
+                                                                                            <template for:each={block.items} for:item="item">
+                                                                                                <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                                            </template>
+                                                                                        </ul>
+                                                                                    </template>
+                                                                                </template>
+                                                                            </div>
+                                                                        </section>
+                                                                    </template>
+                                                                </div>
+                                                            </details>
+                                                        </template>
+                                                        <template if:true={mergeAiPanelDisplay.whatChanged.showInlineChangeProse}>
+                                                            <template for:each={mergeAiPanelDisplay.whatChanged.proseSections} for:item="section">
+                                                                <section key={section.key} class={section.sectionClass}>
+                                                                    <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
+                                                                    <div class="merge-ai-summary__section-content">
+                                                                        <template for:each={section.contentBlocks} for:item="block">
+                                                                            <template if:true={block.isParagraph}>
+                                                                                <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                            </template>
+                                                                            <template if:true={block.isList}>
+                                                                                <ul key={block.key} class="merge-ai-summary__list">
+                                                                                    <template for:each={block.items} for:item="item">
+                                                                                        <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                                    </template>
+                                                                                </ul>
+                                                                            </template>
+                                                                        </template>
+                                                                    </div>
+                                                                </section>
+                                                            </template>
+                                                        </template>
+                                                        <template if:true={mergeAiPanelDisplay.whatChanged.useLegacyProseOnly}>
+                                                            <template for:each={mergeAiPanelDisplay.whatChanged.proseSections} for:item="section">
+                                                                <section key={section.key} class={section.sectionClass}>
+                                                                    <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
+                                                                    <div class="merge-ai-summary__section-content">
+                                                                        <template for:each={section.contentBlocks} for:item="block">
+                                                                            <template if:true={block.isParagraph}>
+                                                                                <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                            </template>
+                                                                            <template if:true={block.isList}>
+                                                                                <ul key={block.key} class="merge-ai-summary__list">
+                                                                                    <template for:each={block.items} for:item="item">
+                                                                                        <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                                    </template>
+                                                                                </ul>
+                                                                            </template>
+                                                                        </template>
+                                                                    </div>
+                                                                </section>
+                                                            </template>
                                                         </template>
                                                     </div>
                                                 </details>
@@ -442,6 +539,63 @@
                                             </template>
                                         </template>
                                     </div>
+                                </template>
+                                <template if:false={mergeAiPanelDisplay.showStructured}>
+                                    <template if:true={mergeAiPanelDisplay.showStandaloneWhatChanged}>
+                                        <details class="merge-ai-summary__change-details" open>
+                                            <summary class="merge-ai-summary__change-summary">
+                                                <lightning-icon icon-name="utility:bundle_config" size="xx-small" class="merge-ai-summary__section-icon" alternative-text=""></lightning-icon>
+                                                What changed
+                                            </summary>
+                                            <div class="merge-ai-summary__change-body">
+                                                <template if:true={mergeAiPanelDisplay.whatChanged.showVisualPanel}>
+                                                    <c-merge-ai-what-changed-cards summary-identity={mergeAiPanelDisplay.whatChanged.summaryIdentity} presentation={mergeAiPanelDisplay.whatChanged.presentation} show-recorded-decisions={mergeAiPanelDisplay.whatChanged.showRecordedDecisions}></c-merge-ai-what-changed-cards>
+                                                </template>
+                                                <template if:true={mergeAiPanelDisplay.whatChanged.showInlineChangeProse}>
+                                                    <template for:each={mergeAiPanelDisplay.whatChanged.proseSections} for:item="section">
+                                                        <section key={section.key} class={section.sectionClass}>
+                                                            <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
+                                                            <div class="merge-ai-summary__section-content">
+                                                                <template for:each={section.contentBlocks} for:item="block">
+                                                                    <template if:true={block.isParagraph}>
+                                                                        <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                    </template>
+                                                                    <template if:true={block.isList}>
+                                                                        <ul key={block.key} class="merge-ai-summary__list">
+                                                                            <template for:each={block.items} for:item="item">
+                                                                                <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                            </template>
+                                                                        </ul>
+                                                                    </template>
+                                                                </template>
+                                                            </div>
+                                                        </section>
+                                                    </template>
+                                                </template>
+                                                <template if:true={mergeAiPanelDisplay.whatChanged.useLegacyProseOnly}>
+                                                    <template for:each={mergeAiPanelDisplay.whatChanged.proseSections} for:item="section">
+                                                        <section key={section.key} class={section.sectionClass}>
+                                                            <h6 class="merge-ai-summary__section-title merge-ai-summary__section-title_nested">{section.title}</h6>
+                                                            <div class="merge-ai-summary__section-content">
+                                                                <template for:each={section.contentBlocks} for:item="block">
+                                                                    <template if:true={block.isParagraph}>
+                                                                        <p key={block.key} class="merge-ai-summary__prose">{block.text}</p>
+                                                                    </template>
+                                                                    <template if:true={block.isList}>
+                                                                        <ul key={block.key} class="merge-ai-summary__list">
+                                                                            <template for:each={block.items} for:item="item">
+                                                                                <li key={item.key} class="merge-ai-summary__list-item">{item.text}</li>
+                                                                            </template>
+                                                                        </ul>
+                                                                    </template>
+                                                                </template>
+                                                            </div>
+                                                        </section>
+                                                    </template>
+                                                </template>
+                                            </div>
+                                        </details>
+                                    </template>
                                 </template>
                                 <template if:true={mergeAiPanelDisplay.showFallback}>
                                     <p class="merge-ai-summary__fallback-label">Full summary text</p>

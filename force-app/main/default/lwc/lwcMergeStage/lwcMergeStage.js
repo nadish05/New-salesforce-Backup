@@ -22,10 +22,12 @@ import {
     publishedFileReviewPanelSubtitle,
     publishedFileReviewPanelTitle,
     resolvePublishedFileDisplayName,
+    buildGitRevertVerificationEvidence,
     isGitOperationConfirmationAuthoritative,
     isHistoricalGitWorkspaceResponse,
     isLwcPublicationDisplaySuccess,
     isLwcRevertDisplaySuccess,
+    isValidGitCommitSha40,
     readLwcAffectedPathCount,
     resolveLwcPreparedSourceCommitSha,
     MERGE_AI_PANEL_EMPTY_HINT,
@@ -135,6 +137,11 @@ import {
     computeGuidedTargetAfterFileResolution,
     shouldOfferGuidedNavigation
 } from './lwcMergeGuidedNavigationModel';
+import {
+    humanizeActiveLwcWorkspaceError,
+    parseActiveLwcWorkspaceReadResponse,
+    validateLwcWorkspaceCorrelation
+} from './lwcMergeActiveWorkspaceModel';
 
 const SESSION_EXPIRED_CODES = new Set([
     'LWC_SESSION_EXPIRED',
@@ -190,8 +197,41 @@ export default class LwcMergeStage extends LightningElement {
     /** Read-only inspection of a completed publication — no auto session/create/preview. */
     @api inspectionMode = false;
 
-    /** Session id to resume when inspectionMode is true. */
-    @api resumeSessionId;
+    /** Session id for inspection or active workspace recovery. */
+    _resumeSessionId;
+
+    @api
+    get resumeSessionId() {
+        return this._resumeSessionId;
+    }
+
+    set resumeSessionId(value) {
+        const next = String(value || '').trim() || undefined;
+        if (next === this._resumeSessionId) {
+            if (
+                next &&
+                !this.lwcMergeSessionId &&
+                !this._activeWorkspaceHydrated &&
+                !this._sessionInitPromise &&
+                this.inspectionMode !== true &&
+                this.suppressAutoSessionCreate !== true
+            ) {
+                void this._ensureSession();
+            }
+            return;
+        }
+        if (
+            next &&
+            !this.lwcMergeSessionId &&
+            this._sessionInitPromise &&
+            this.inspectionMode !== true
+        ) {
+            this._activeWorkspaceRecoverySeq += 1;
+            this._sessionInitPromise = null;
+        }
+        this._resumeSessionId = next;
+        this._scheduleActiveWorkspaceResumeIfNeeded();
+    }
 
     /** Parent lifecycle guard — blocks Git publish/revert during validation or deploy. */
     @api blockGitMutations = false;
@@ -314,6 +354,8 @@ export default class LwcMergeStage extends LightningElement {
     _fileContentRequestSeq = 0;
     _sessionSurfaceReadSeq = 0;
     _sessionBootstrapSeq = 0;
+    _activeWorkspaceRecoverySeq = 0;
+    _activeWorkspaceHydrated = false;
     _gitOperationSeq = 0;
     _activeGitOperationSeq = null;
     _revertOperationSeq = null;
@@ -1112,10 +1154,31 @@ export default class LwcMergeStage extends LightningElement {
     }
 
     get showRevertedReviewActions() {
+        const revertSha =
+            this.livePublication?.revertCommitSha ||
+            this.publicationDisplay?.revertCommitSha ||
+            null;
         return (
             isPublicationConfirmedReverted(this.livePublication) &&
-            this.inspectionMode !== true
+            this.inspectionMode !== true &&
+            isValidGitCommitSha40(revertSha)
         );
+    }
+
+    get showRecreateMergeSessionAfterRevert() {
+        return (
+            isPublicationConfirmedReverted(this.livePublication) &&
+            !this.publicationUncertainMessage &&
+            !this.isReverting &&
+            !this.isPublishing &&
+            !this._mutationInFlight &&
+            !this.isCreatingSession &&
+            this.blockGitMutations !== true
+        );
+    }
+
+    get isRecreateMergeSessionFromCardDisabled() {
+        return this.isCreatingSession || this._mutationInFlight;
     }
 
     get publishedSuccessCommitShort() {
@@ -2287,7 +2350,19 @@ export default class LwcMergeStage extends LightningElement {
         }
     }
 
+    handleRecreateMergeSessionFromCard() {
+        if (!this.showRecreateMergeSessionAfterRevert) {
+            return;
+        }
+        this.handleRecreateSession();
+    }
+
     handleRecreateSession() {
+        if (this.isCreatingSession) {
+            return;
+        }
+        this._activeWorkspaceHydrated = false;
+        this._activeWorkspaceRecoverySeq += 1;
         this.lwcMergeSessionId = null;
         this._sessionBundles = [];
         this.bundleRows = [];
@@ -2500,6 +2575,119 @@ export default class LwcMergeStage extends LightningElement {
         });
     }
 
+    _scheduleActiveWorkspaceResumeIfNeeded() {
+        if (
+            this.inspectionMode === true ||
+            this.suppressAutoSessionCreate === true ||
+            !this.isConnected
+        ) {
+            return;
+        }
+        const resumeId = String(this.resumeSessionId || '').trim();
+        if (
+            resumeId &&
+            !this.lwcMergeSessionId &&
+            !this._activeWorkspaceHydrated &&
+            !this._sessionInitPromise
+        ) {
+            void this._ensureSession();
+        }
+    }
+
+    async _loadActiveMergeWorkspace(sessionId) {
+        const normalized = String(sessionId || '').trim();
+        if (
+            !normalized ||
+            !this.comparisonId ||
+            !this.deploymentPlanId ||
+            !this.hasEligibleBundles
+        ) {
+            return;
+        }
+        if (
+            this.lwcMergeSessionId === normalized &&
+            this._activeWorkspaceHydrated
+        ) {
+            return;
+        }
+
+        const recoverySeq = (this._activeWorkspaceRecoverySeq += 1);
+        const token = this._contextToken;
+        const bootstrapSeq = this._beginSessionBootstrap();
+        this.isCreatingSession = true;
+        this.sessionError = null;
+
+        try {
+            const raw = await getLwcMergeSession({
+                comparisonId: this.comparisonId,
+                deploymentPlanId: this.deploymentPlanId,
+                lwcMergeSessionId: normalized
+            });
+            if (
+                recoverySeq !== this._activeWorkspaceRecoverySeq ||
+                token !== this._contextToken
+            ) {
+                return;
+            }
+
+            const payload = parseControllerJson(raw);
+            const parsed = parseActiveLwcWorkspaceReadResponse(payload);
+            if (!parsed.ok) {
+                this.sessionError = humanizeActiveLwcWorkspaceError(parsed);
+                if (
+                    parsed.errorCode &&
+                    SESSION_EXPIRED_CODES.has(parsed.errorCode)
+                ) {
+                    this.sessionExpired = true;
+                }
+                return;
+            }
+
+            const correlationError = validateLwcWorkspaceCorrelation(
+                parsed.session,
+                { lwcMergeSessionId: normalized }
+            );
+            if (correlationError) {
+                this.sessionError = humanizeActiveLwcWorkspaceError({
+                    ok: false,
+                    errorCode: correlationError
+                });
+                return;
+            }
+
+            this.lwcMergeSessionId = normalized;
+            if (
+                !this._applySessionPayload(
+                    parsed.session,
+                    'Unable to restore LWC merge workspace.'
+                )
+            ) {
+                this.lwcMergeSessionId = null;
+                return;
+            }
+
+            this.sessionExpired = false;
+            this._activeWorkspaceHydrated = true;
+            this._announce('Restored in-progress LWC merge workspace.');
+            this._dispatchWorkspaceEvidenceSnapshot();
+        } catch (error) {
+            if (
+                recoverySeq === this._activeWorkspaceRecoverySeq &&
+                token === this._contextToken
+            ) {
+                this.sessionError = extractUserMessage(
+                    error?.body,
+                    'Unable to restore LWC merge workspace.'
+                );
+            }
+        } finally {
+            this._endSessionBootstrap(bootstrapSeq);
+            if (recoverySeq === this._activeWorkspaceRecoverySeq) {
+                this._sessionInitPromise = null;
+            }
+        }
+    }
+
     async _ensureSession(options = {}) {
         if (!this.comparisonId || !this.deploymentPlanId) {
             return;
@@ -2517,8 +2705,15 @@ export default class LwcMergeStage extends LightningElement {
             return;
         }
 
+        const resumeId = String(this.resumeSessionId || '').trim();
+        if (resumeId && !options.force) {
+            this._sessionInitPromise = this._loadActiveMergeWorkspace(resumeId);
+            return this._sessionInitPromise;
+        }
+
         const token = this._contextToken;
         const bootstrapSeq = this._beginSessionBootstrap();
+        const initRecoverySeq = this._activeWorkspaceRecoverySeq;
         this.isCreatingSession = true;
         this.sessionError = null;
 
@@ -2531,6 +2726,9 @@ export default class LwcMergeStage extends LightningElement {
                     eligibleBundlesJson: bundlesJson
                 });
                 if (token !== this._contextToken) {
+                    return;
+                }
+                if (initRecoverySeq !== this._activeWorkspaceRecoverySeq) {
                     return;
                 }
 
@@ -2548,11 +2746,17 @@ export default class LwcMergeStage extends LightningElement {
                     return;
                 }
 
+                const activeResumeId = String(this.resumeSessionId || '').trim();
+                if (activeResumeId && activeResumeId !== sessionId) {
+                    return;
+                }
+
                 this.lwcMergeSessionId = sessionId;
                 this.sessionRevision = payload.revision ?? this.sessionRevision;
                 this.sessionStatus = payload.status;
                 this.sessionExpired = false;
                 this._announce('LWC merge session created.');
+                this._dispatchWorkspaceEvidenceSnapshot();
             } catch (error) {
                 if (token === this._contextToken) {
                     this.sessionError = extractUserMessage(
@@ -3450,6 +3654,7 @@ export default class LwcMergeStage extends LightningElement {
         });
 
         let revertOutcome = 'none';
+        let authoritativeRevertPayload = null;
 
         try {
             const raw = await revertLwcMergePublication({
@@ -3510,6 +3715,7 @@ export default class LwcMergeStage extends LightningElement {
             }
 
             revertOutcome = 'confirmed';
+            authoritativeRevertPayload = authoritativePayload;
             this._applyConfirmedRevertLocalState(authoritativePayload);
             this.gitWorkspacePublicationReady = false;
             this.preparedSourceCommitSha = null;
@@ -3560,7 +3766,10 @@ export default class LwcMergeStage extends LightningElement {
         ) {
             this._dispatchPublicationInvalidated({
                 reason: 'revert_confirmed',
-                revertState: REVERT_STATE.REVERTED
+                revertState: REVERT_STATE.REVERTED,
+                ...buildGitRevertVerificationEvidence(authoritativeRevertPayload, {
+                    salesforcePersistenceConfirmed: this.persistState === 'success'
+                })
             });
             this._revertOperationSeq = null;
         }
@@ -4492,6 +4701,8 @@ export default class LwcMergeStage extends LightningElement {
             return;
         }
         this._contextToken += 1;
+        this._activeWorkspaceRecoverySeq += 1;
+        this._activeWorkspaceHydrated = false;
         this._revertOperationSeq = null;
         this._fileContentRequestSeq += 1;
         this._clearSelectedFileContent();

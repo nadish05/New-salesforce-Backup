@@ -774,6 +774,7 @@ private class ApexMergeControllerTest {
                 '"gitOperationConfirmation":{"requested":true,"target":"PUBLISH"},' +
                 '"recoveryVerification":{"intentId":"i1"},' +
                 '"inspection":{"requested":true,"metadataName":"Foo"},' +
+                '"activeWorkspace":{"requested":true},' +
                 '"contentRequest":{"forbidden":true},"unknownKey":1}'
         );
         System.assertNotEquals(null, allowed);
@@ -781,6 +782,7 @@ private class ApexMergeControllerTest {
         System.assert(allowed.containsKey('gitOperationConfirmation'));
         System.assert(allowed.containsKey('recoveryVerification'));
         System.assert(allowed.containsKey('inspection'));
+        System.assert(allowed.containsKey('activeWorkspace'));
         System.assert(!allowed.containsKey('contentRequest'));
         System.assert(!allowed.containsKey('unknownKey'));
 
@@ -877,6 +879,71 @@ private class ApexMergeControllerTest {
         System.assertEquals(String.valueOf(comparisonId), body.get('comparisonId'));
         System.assertEquals(String.valueOf(plan.Id), body.get('deploymentPlanId'));
         System.assert(!result.contains(MOCK_RT), result);
+    }
+
+    @IsTest
+    static void readApexMergeSession_activeWorkspace_postsAuthWithExtensions() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        String activeResponse =
+            '{"success":true,"activeWorkspace":{"mergeSessionId":"sess_active",' +
+            '"status":"IN_PROGRESS","classes":[]}}';
+        MergeCaptureMock mock = new MergeCaptureMock(200, activeResponse);
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String extensions = '{"activeWorkspace":{"requested":true}}';
+
+        Test.startTest();
+        String result = ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_active',
+            extensions
+        );
+        Test.stopTest();
+
+        System.assert(result.contains('activeWorkspace'), result);
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assert(body.containsKey('activeWorkspace'), mock.body);
+        Map<String, Object> activeWorkspace =
+            (Map<String, Object>) body.get('activeWorkspace');
+        System.assertEquals(true, activeWorkspace.get('requested'));
+        System.assertEquals(String.valueOf(comparisonId), body.get('comparisonId'));
+        System.assertEquals(String.valueOf(plan.Id), body.get('deploymentPlanId'));
+        System.assert(body.containsKey('refreshToken'), mock.body);
+        System.assert(!body.containsKey('inspection'), mock.body);
+    }
+
+    @IsTest
+    static void readApexMergeSession_activeWorkspaceRequiresExplicitRequest() {
+        Id comparisonId = seedComparisonAndPlan();
+        Deployment_Plan__c plan = planForComparison(comparisonId);
+
+        MergeCaptureMock mock = new MergeCaptureMock(
+            200,
+            '{"success":true,"status":"IN_PROGRESS"}'
+        );
+        Test.setMock(HttpCalloutMock.class, mock);
+
+        String extensions = '{"activeWorkspace":{"requested":false}}';
+
+        Test.startTest();
+        ApexMergeController.readApexMergeSession(
+            comparisonId,
+            plan.Id,
+            'sess_no_active',
+            extensions
+        );
+        Test.stopTest();
+
+        Map<String, Object> body =
+            (Map<String, Object>) JSON.deserializeUntyped(mock.body);
+        System.assert(
+            !body.containsKey('activeWorkspace'),
+            'activeWorkspace must not forward unless requested is true'
+        );
     }
 
     @IsTest

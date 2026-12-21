@@ -175,11 +175,29 @@ export function buildMergeAiSummaryDisplay(summary, options = {}) {
 
     const coverageLine = buildCoverageSummaryLine(coverage, options.unitLabel);
 
+    const changeProseSections = visibleSections.filter((section) =>
+        CHANGE_DETAIL_SECTION_KEYS.has(section.key)
+    );
+    const whatChanged = buildWhatChangedPresentationState({
+        changeVisualization: summary.changeVisualization,
+        changeProseSections,
+        hasChangeDetailsGroup: sectionGroups.some(
+            (group) => group.key === 'what-changed'
+        ),
+        mergeKind: options.mergeKind,
+        scopeLabel: options.scopeLabel,
+        summary
+    });
+
     return {
         summaryText: text,
         showStructured,
         visibleSections,
         sectionGroups,
+        whatChanged,
+        showStandaloneWhatChanged:
+            whatChanged.showSection &&
+            !sectionGroups.some((group) => group.key === 'what-changed'),
         showFallback: !showStructured && text.length > 0,
         fallbackContentBlocks: showStructured ? [] : buildProseContentBlocks(text),
         provider: summary.provider || '',
@@ -207,6 +225,629 @@ export function buildMergeAiSummaryDisplay(summary, options = {}) {
         scopeLabel: options.scopeLabel || '',
         selectionLabel: options.selectionLabel || ''
     };
+}
+
+const CHANGE_VIS_SCHEMA_VERSION = 1;
+
+const SUPPORTED_ENTITY_TYPES = new Set([
+    'APEX_CLASS',
+    'APEX_METHOD',
+    'APEX_DECLARATION',
+    'LWC_FILE',
+    'LWC_METHOD',
+    'LWC_DECLARATION',
+    'LWC_TEXT_CONFLICT'
+]);
+
+const SUPPORTED_RESOLUTION_KINDS = new Set([
+    'USER_SELECTED',
+    'AUTOMATIC',
+    'COMBINED',
+    'CUSTOM',
+    'ADDED',
+    'DELETED',
+    'UNCHANGED',
+    'UNKNOWN'
+]);
+
+const SUPPORTED_SELECTED_SIDES = new Set(['SOURCE', 'DESTINATION']);
+
+const SUPPORTED_EVIDENCE_STATES = new Set([
+    'AVAILABLE',
+    'ABSENT',
+    'TRUNCATED',
+    'OMITTED',
+    'UNAVAILABLE'
+]);
+
+const SUPPORTED_NARRATIVE_STATUS = new Set(['COMPLETE', 'PARTIAL', 'SKIPPED']);
+
+const MAX_NARRATIVE_LENGTH = 240;
+
+const ENTITY_TYPE_ICONS = {
+    APEX_CLASS: 'utility:apex',
+    APEX_METHOD: 'utility:apex',
+    APEX_DECLARATION: 'utility:apex',
+    LWC_FILE: 'utility:page',
+    LWC_METHOD: 'utility:insert_template',
+    LWC_DECLARATION: 'utility:insert_template',
+    LWC_TEXT_CONFLICT: 'utility:merge_field'
+};
+
+function inferScopeProfile(scopeLabel, mergeKind) {
+    const label = String(scopeLabel || '').toLowerCase();
+    const kind = String(mergeKind || '').toUpperCase();
+    if (label.includes('individual class')) {
+        return 'APEX_CLASS';
+    }
+    if (label.includes('individual bundle')) {
+        return 'LWC_BUNDLE';
+    }
+    if (label.includes('individual file')) {
+        return 'LWC_FILE';
+    }
+    if (label.includes('overall')) {
+        return kind === 'LWC' ? 'LWC_OVERALL' : 'APEX_OVERALL';
+    }
+    return 'UNKNOWN';
+}
+
+function sanitizeNarrativeField(value) {
+    if (value == null) {
+        return null;
+    }
+    if (typeof value !== 'string') {
+        return null;
+    }
+    const safe = sanitizeAiPlainText(value);
+    if (!safe) {
+        return null;
+    }
+    if (safe.length > MAX_NARRATIVE_LENGTH) {
+        return safe.slice(0, MAX_NARRATIVE_LENGTH);
+    }
+    return safe;
+}
+
+function normalizeEvidenceState(raw, fieldName, issues) {
+    if (raw == null) {
+        return 'UNAVAILABLE';
+    }
+    const state = String(raw).trim().toUpperCase();
+    if (!SUPPORTED_EVIDENCE_STATES.has(state)) {
+        issues.push(`invalid evidence.${fieldName}`);
+        return null;
+    }
+    return state;
+}
+
+function evidenceNotice(state) {
+    switch (state) {
+        case 'ABSENT':
+            return 'Not present on this side';
+        case 'TRUNCATED':
+            return 'Based on partial code context';
+        case 'OMITTED':
+            return 'Not included in this analysis';
+        case 'UNAVAILABLE':
+            return 'Comparison details unavailable';
+        default:
+            return null;
+    }
+}
+
+function resolutionDisplayLabel(resolution) {
+    if (!resolution || typeof resolution !== 'object') {
+        return 'Selected side not verified';
+    }
+    const kind = String(resolution.kind || '').trim().toUpperCase();
+    if (kind === 'USER_SELECTED') {
+        const side = resolution.selectedSide;
+        if (side === 'SOURCE') {
+            return 'Accepted Source';
+        }
+        if (side === 'DESTINATION') {
+            return 'Accepted Destination';
+        }
+        return 'Selected side not verified';
+    }
+    const labels = {
+        AUTOMATIC: 'Automatically resolved',
+        COMBINED: 'Combined resolution',
+        CUSTOM: 'Custom resolution',
+        ADDED: 'Added',
+        DELETED: 'Removed',
+        UNCHANGED: 'Unchanged',
+        UNKNOWN: 'Selected side not verified'
+    };
+    return labels[kind] || 'Selected side not verified';
+}
+
+function cardHasComparisonContent(card) {
+    return Boolean(
+        card.sourceBehavior ||
+            card.destinationBehavior ||
+            card.mergedBehavior ||
+            card.businessImpact
+    );
+}
+
+function normalizeChangeVisualizationItem(raw, seenIds) {
+    const issues = [];
+    if (!raw || typeof raw !== 'object') {
+        return { ok: false, issues: ['item not object'] };
+    }
+    const changeId = String(raw.changeId || '').trim();
+    if (!changeId) {
+        return { ok: false, issues: ['missing changeId'] };
+    }
+    if (seenIds.has(changeId)) {
+        return { ok: false, issues: ['duplicate changeId'] };
+    }
+
+    const entityType = String(raw.entityType || '').trim().toUpperCase();
+    if (!SUPPORTED_ENTITY_TYPES.has(entityType)) {
+        return { ok: false, issues: ['invalid entityType'] };
+    }
+
+    const entityLabel = sanitizeNarrativeField(raw.entityLabel);
+    if (!entityLabel) {
+        return { ok: false, issues: ['missing entityLabel'] };
+    }
+
+    const groupId = String(raw.groupId || '').trim();
+    const groupLabel = sanitizeNarrativeField(raw.groupLabel);
+    if (!groupId || !groupLabel) {
+        return { ok: false, issues: ['invalid group'] };
+    }
+
+    const resolutionRaw = raw.resolution;
+    if (!resolutionRaw || typeof resolutionRaw !== 'object') {
+        return { ok: false, issues: ['missing resolution'] };
+    }
+    const kind = String(resolutionRaw.kind || '').trim().toUpperCase();
+    if (!SUPPORTED_RESOLUTION_KINDS.has(kind)) {
+        return { ok: false, issues: ['invalid resolution.kind'] };
+    }
+
+    let selectedSide = resolutionRaw.selectedSide;
+    if (selectedSide != null) {
+        selectedSide = String(selectedSide).trim().toUpperCase();
+        if (!SUPPORTED_SELECTED_SIDES.has(selectedSide)) {
+            selectedSide = null;
+        }
+    } else {
+        selectedSide = null;
+    }
+
+    const evidenceRaw = raw.evidence;
+    if (!evidenceRaw || typeof evidenceRaw !== 'object') {
+        return { ok: false, issues: ['missing evidence'] };
+    }
+    const sourceEvidence = normalizeEvidenceState(
+        evidenceRaw.source,
+        'source',
+        issues
+    );
+    const destinationEvidence = normalizeEvidenceState(
+        evidenceRaw.destination,
+        'destination',
+        issues
+    );
+    const proposedEvidence = normalizeEvidenceState(
+        evidenceRaw.proposed,
+        'proposed',
+        issues
+    );
+    if (issues.length) {
+        return { ok: false, issues };
+    }
+
+    const narrativeRaw = raw.narrative;
+    const narrative =
+        narrativeRaw && typeof narrativeRaw === 'object' ? narrativeRaw : {};
+
+    const resolution = {
+        kind,
+        selectedSide,
+        strategy: resolutionRaw.strategy
+            ? String(resolutionRaw.strategy).trim()
+            : null
+    };
+
+    const showUserSelection =
+        kind === 'USER_SELECTED' &&
+        (selectedSide === 'SOURCE' || selectedSide === 'DESTINATION');
+
+    const card = {
+        changeId,
+        entityType,
+        entityLabel,
+        entityIcon: ENTITY_TYPE_ICONS[entityType] || 'utility:bundle_config',
+        groupId,
+        groupLabel,
+        relativePath: raw.relativePath
+            ? String(raw.relativePath).trim()
+            : null,
+        relativePathTail: raw.relativePath
+            ? String(raw.relativePath).split('/').pop()
+            : null,
+        resolution,
+        resolutionLabel: resolutionDisplayLabel(resolution),
+        showUserSelection,
+        highlightSource: showUserSelection && selectedSide === 'SOURCE',
+        highlightDestination:
+            showUserSelection && selectedSide === 'DESTINATION',
+        sourceBehavior: sanitizeNarrativeField(narrative.sourceBehavior),
+        destinationBehavior: sanitizeNarrativeField(
+            narrative.destinationBehavior
+        ),
+        mergedBehavior: sanitizeNarrativeField(narrative.mergedBehavior),
+        businessImpact: sanitizeNarrativeField(narrative.businessImpact),
+        evidence: {
+            source: sourceEvidence,
+            destination: destinationEvidence,
+            proposed: proposedEvidence
+        },
+        sourceEvidenceNotice: evidenceNotice(sourceEvidence),
+        destinationEvidenceNotice: evidenceNotice(destinationEvidence),
+        proposedEvidenceNotice: evidenceNotice(proposedEvidence),
+        initiallyOpen: false
+    };
+
+    seenIds.add(changeId);
+    return { ok: true, card };
+}
+
+export function normalizeChangeVisualization(raw, options = {}) {
+    const empty = {
+        available: false,
+        narrativeStatus: null,
+        scopeProfile: inferScopeProfile(options.scopeLabel, options.mergeKind),
+        cards: [],
+        groups: [],
+        flatCards: [],
+        recordedDecisions: [],
+        displayCardCount: 0,
+        backendIncludedItems: null,
+        backendTotalEligible: null,
+        backendOmittedItems: null,
+        validationDroppedCount: 0,
+        coverageLines: [],
+        notices: []
+    };
+
+    if (!raw || typeof raw !== 'object') {
+        return empty;
+    }
+
+    const schemaVersion = Number(raw.schemaVersion);
+    if (schemaVersion !== CHANGE_VIS_SCHEMA_VERSION) {
+        return empty;
+    }
+
+    const narrativeStatus = String(raw.narrativeStatus || '')
+        .trim()
+        .toUpperCase();
+    if (!SUPPORTED_NARRATIVE_STATUS.has(narrativeStatus)) {
+        return empty;
+    }
+
+    if (!Array.isArray(raw.items)) {
+        return empty;
+    }
+
+    const coverageRaw = raw.coverage;
+    let backendTotalEligible = null;
+    let backendIncludedItems = null;
+    let backendOmittedItems = null;
+    if (coverageRaw && typeof coverageRaw === 'object') {
+        const total = Number(coverageRaw.totalEligibleItems);
+        const included = Number(coverageRaw.includedItems);
+        const omitted = Number(coverageRaw.omittedItems);
+        if (
+            Number.isFinite(total) &&
+            Number.isFinite(included) &&
+            Number.isFinite(omitted) &&
+            total >= 0 &&
+            included >= 0 &&
+            omitted >= 0 &&
+            included + omitted <= total
+        ) {
+            backendTotalEligible = total;
+            backendIncludedItems = included;
+            backendOmittedItems = omitted;
+        }
+    }
+
+    const scopeProfile = inferScopeProfile(
+        options.scopeLabel,
+        options.mergeKind
+    );
+    const seenIds = new Set();
+    const cards = [];
+    let validationDroppedCount = 0;
+
+    raw.items.forEach((item) => {
+        const normalized = normalizeChangeVisualizationItem(item, seenIds);
+        if (!normalized.ok) {
+            validationDroppedCount += 1;
+            return;
+        }
+        cards.push(normalized.card);
+    });
+
+    if (!cards.length && narrativeStatus !== 'SKIPPED') {
+        return {
+            ...empty,
+            narrativeStatus,
+            validationDroppedCount,
+            backendIncludedItems,
+            backendTotalEligible,
+            backendOmittedItems
+        };
+    }
+
+    const groupOrder = [];
+    const groupMap = new Map();
+    cards.forEach((card) => {
+        if (!groupMap.has(card.groupId)) {
+            groupMap.set(card.groupId, {
+                key: card.groupId,
+                label: card.groupLabel,
+                cards: []
+            });
+            groupOrder.push(card.groupId);
+        }
+        groupMap.get(card.groupId).cards.push(card);
+    });
+
+    const useNestedFileGroups =
+        scopeProfile === 'LWC_BUNDLE' || scopeProfile === 'LWC_OVERALL';
+
+    const groups = groupOrder.map((groupId, groupIndex) => {
+        const entry = groupMap.get(groupId);
+        const groupCards = entry.cards;
+        let subgroups = null;
+
+        if (useNestedFileGroups) {
+            const fileOrder = [];
+            const fileMap = new Map();
+            groupCards.forEach((card) => {
+                const fileKey = card.relativePath || '__no_path__';
+                if (!fileMap.has(fileKey)) {
+                    fileMap.set(fileKey, {
+                        key: fileKey,
+                        label: card.relativePathTail || card.relativePath || card.entityLabel,
+                        cards: []
+                    });
+                    fileOrder.push(fileKey);
+                }
+                fileMap.get(fileKey).cards.push(card);
+            });
+            subgroups = fileOrder.map((fileKey, subIndex) => {
+                const subgroup = fileMap.get(fileKey);
+                subgroup.cards = subgroup.cards.map((card, cardIndex) => ({
+                    ...card,
+                    initiallyOpen:
+                        scopeProfile === 'LWC_FILE' &&
+                        groupOrder.length === 1 &&
+                        cardIndex === 0
+                }));
+                return {
+                    ...subgroup,
+                    cardCount: subgroup.cards.length,
+                    initiallyExpanded: false
+                };
+            });
+        }
+
+        const decoratedCards = groupCards.map((card, cardIndex) => ({
+            ...card,
+            initiallyOpen:
+                (scopeProfile === 'APEX_CLASS' ||
+                    scopeProfile === 'LWC_FILE') &&
+                groupOrder.length === 1 &&
+                cardIndex === 0 &&
+                !useNestedFileGroups
+        }));
+
+        return {
+            key: entry.key,
+            label: entry.label,
+            cardCount: groupCards.length,
+            initiallyExpanded:
+                scopeProfile === 'APEX_OVERALL' || scopeProfile === 'LWC_OVERALL'
+                    ? false
+                    : scopeProfile === 'LWC_BUNDLE'
+                      ? false
+                      : groupOrder.length === 1 && scopeProfile !== 'APEX_CLASS',
+            cards: useNestedFileGroups ? [] : decoratedCards,
+            subgroups: useNestedFileGroups ? subgroups : null
+        };
+    });
+
+    const flatCards =
+        groups.length === 1 && !groups[0].subgroups ? groups[0].cards : [];
+
+    const recordedDecisions = cards.map((card) => ({
+        changeId: card.changeId,
+        entityLabel: card.entityLabel,
+        resolutionLabel: card.resolutionLabel,
+        relativePath: card.relativePath
+    }));
+
+    const coverageLines = [];
+    const notices = [];
+    const displayCardCount = cards.length;
+    const effectiveIncluded =
+        backendIncludedItems != null ? backendIncludedItems : displayCardCount;
+    const effectiveTotal =
+        backendTotalEligible != null
+            ? backendTotalEligible
+            : displayCardCount + (backendOmittedItems || 0);
+
+    if (effectiveTotal > 0) {
+        coverageLines.push(
+            `Showing ${displayCardCount} of ${effectiveTotal} eligible changes.`
+        );
+    }
+    if (backendOmittedItems != null && backendOmittedItems > 0) {
+        coverageLines.push(
+            `${backendOmittedItems} additional changes are not shown in visual cards.`
+        );
+    }
+    if (validationDroppedCount > 0) {
+        notices.push(
+            `${validationDroppedCount} comparison entries could not be shown as visual cards. The detailed explanation below may still describe other changes.`
+        );
+    }
+    if (narrativeStatus === 'PARTIAL') {
+        notices.push(
+            'Some comparison details are unavailable. Review the detailed explanation for additional context.'
+        );
+    }
+
+    const comparisonCards = cards.filter(cardHasComparisonContent);
+    const showComparisonCards =
+        narrativeStatus !== 'SKIPPED' && comparisonCards.length > 0;
+
+    return {
+        available: true,
+        narrativeStatus,
+        scopeProfile,
+        cards,
+        groups: groups.length > 1 || groups[0]?.subgroups ? groups : groups,
+        flatCards,
+        recordedDecisions,
+        displayCardCount,
+        showComparisonCards,
+        backendIncludedItems,
+        backendTotalEligible,
+        backendOmittedItems,
+        validationDroppedCount,
+        coverageLines,
+        notices
+    };
+}
+
+export function buildWhatChangedSummaryIdentity(summary) {
+    if (!summary || typeof summary !== 'object') {
+        return '';
+    }
+    const text = sanitizeAiPlainText(String(summary.summaryText || ''));
+    const vis = summary.changeVisualization;
+    if (!vis || typeof vis !== 'object') {
+        return `prose:${text.length}:${text.slice(0, 96)}`;
+    }
+    const itemIds = Array.isArray(vis.items)
+        ? vis.items
+              .map((item) => String(item?.changeId || '').trim())
+              .filter(Boolean)
+        : [];
+    return [
+        'vis',
+        String(vis.narrativeStatus || ''),
+        String(vis.schemaVersion || ''),
+        itemIds.join(','),
+        String(text.length),
+        text.slice(0, 96)
+    ].join('|');
+}
+
+function buildWhatChangedPresentationState({
+    changeVisualization,
+    changeProseSections,
+    hasChangeDetailsGroup,
+    mergeKind,
+    scopeLabel,
+    summary
+}) {
+    const proseSections = Array.isArray(changeProseSections)
+        ? changeProseSections
+        : [];
+    const visual = normalizeChangeVisualization(changeVisualization, {
+        mergeKind,
+        scopeLabel
+    });
+
+    const hasProse = proseSections.length > 0;
+    const base = {
+        showSection: false,
+        showVisualPrimary: false,
+        showVisualPanel: false,
+        useLegacyProseOnly: false,
+        showDetailedExplanation: false,
+        showInlineChangeProse: false,
+        showRecordedDecisions: false,
+        proseSections,
+        presentation: null,
+        summaryIdentity: buildWhatChangedSummaryIdentity(summary),
+        notices: [],
+        coverageLines: []
+    };
+
+    if (!visual.available) {
+        return {
+            ...base,
+            showSection: hasChangeDetailsGroup,
+            useLegacyProseOnly: hasChangeDetailsGroup
+        };
+    }
+
+    const hasCards =
+        visual.showComparisonCards && visual.displayCardCount > 0;
+
+    base.showSection = hasChangeDetailsGroup || hasCards || visual.narrativeStatus === 'SKIPPED';
+    base.presentation = visual;
+    base.notices = [...visual.notices];
+    base.coverageLines = [...visual.coverageLines];
+
+    if (!hasCards) {
+        base.useLegacyProseOnly = hasProse && !hasCards;
+        base.showInlineChangeProse =
+            hasProse && visual.narrativeStatus !== 'COMPLETE';
+        base.showRecordedDecisions =
+            visual.narrativeStatus === 'SKIPPED' &&
+            visual.recordedDecisions.length > 0;
+        return base;
+    }
+
+    if (visual.narrativeStatus === 'COMPLETE') {
+        base.showVisualPrimary = true;
+        base.showVisualPanel = true;
+        base.showDetailedExplanation = hasProse;
+        return base;
+    }
+
+    if (visual.narrativeStatus === 'PARTIAL') {
+        base.showVisualPrimary = true;
+        base.showVisualPanel = true;
+        base.showInlineChangeProse = hasProse;
+        return base;
+    }
+
+    if (visual.narrativeStatus === 'SKIPPED') {
+        base.showRecordedDecisions = visual.recordedDecisions.length > 0;
+        base.showVisualPanel = base.showRecordedDecisions;
+        base.showInlineChangeProse = hasProse;
+        base.showVisualPrimary = false;
+        return base;
+    }
+
+    base.useLegacyProseOnly = hasProse;
+    return base;
+}
+
+export function buildWhatChangedProseSectionBlocks(proseSections) {
+    return (Array.isArray(proseSections) ? proseSections : []).map(
+        (section) => ({
+            key: section.key,
+            title: section.title,
+            sectionClass: section.sectionClass,
+            contentBlocks: section.contentBlocks
+        })
+    );
 }
 
 function humanAnalysisTargetLabel(target) {
@@ -239,7 +880,16 @@ function emptyDisplay() {
         statChips: [],
         factsEntries: [],
         scopeLabel: '',
-        selectionLabel: ''
+        selectionLabel: '',
+        whatChanged: buildWhatChangedPresentationState({
+            changeVisualization: null,
+            changeProseSections: [],
+            hasChangeDetailsGroup: false,
+            mergeKind: '',
+            scopeLabel: '',
+            summary: null
+        }),
+        showStandaloneWhatChanged: false
     };
 }
 

@@ -2975,6 +2975,28 @@
     padding: 0.35rem 0.65rem 0.5rem;
 }
 
+.merge-ai-summary__nested-details {
+    margin-top: 0.75rem;
+    border: 1px dashed var(--lwc-border, #e5e5e5);
+    border-radius: 0.5rem;
+    padding: 0.35rem 0.65rem 0.5rem;
+}
+
+.merge-ai-summary__nested-summary {
+    cursor: pointer;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    list-style: none;
+}
+
+.merge-ai-summary__nested-summary::-webkit-details-marker {
+    display: none;
+}
+
+.merge-ai-summary__nested-body {
+    margin-top: 0.5rem;
+}
+
 .merge-ai-summary__change-summary {
     display: flex;
     align-items: center;

@@ -1,0 +1,245 @@
+<template>
+    <template for:each={renderShells} for:item="shell">
+        <div key={shell.key} class="merge-ai-vis__shell">
+    <template if:true={hasPresentation}>
+        <template if:true={showCoverage}>
+            <div class="merge-ai-vis__coverage" role="status">
+                <template for:each={coverageLines} for:item="line">
+                    <p key={line} class="merge-ai-vis__coverage-line">{line}</p>
+                </template>
+            </div>
+        </template>
+
+        <template if:true={showNotices}>
+            <div class="merge-ai-vis__notices" role="note">
+                <template for:each={notices} for:item="notice">
+                    <p key={notice} class="merge-ai-vis__notice">{notice}</p>
+                </template>
+            </div>
+        </template>
+
+        <template if:true={showRecordedDecisions}>
+            <section class="merge-ai-vis__recorded" aria-label="Recorded merge decisions">
+                <h6 class="merge-ai-vis__recorded-title">Recorded merge decisions</h6>
+                <ul class="merge-ai-vis__recorded-list">
+                    <template for:each={recordedDecisions} for:item="row">
+                        <li key={row.changeId} class="merge-ai-vis__recorded-item">
+                            <span class="merge-ai-vis__recorded-entity">{row.entityLabel}</span>
+                            <span class="merge-ai-vis__recorded-resolution">{row.resolutionLabel}</span>
+                            <template if:true={row.relativePath}>
+                                <span class="merge-ai-vis__recorded-path">{row.relativePath}</span>
+                            </template>
+                        </li>
+                    </template>
+                </ul>
+            </section>
+        </template>
+
+        <template if:true={showComparisonCards}>
+            <template if:true={useGroupedLayout}>
+                <div class="merge-ai-vis__groups">
+                    <template for:each={groups} for:item="group">
+                        <details key={group.key} class="merge-ai-vis__group" open={group.initiallyExpanded}>
+                            <summary class="merge-ai-vis__group-summary">
+                                <span class="merge-ai-vis__group-label">{group.summaryLabel}</span>
+                            </summary>
+                            <div class="merge-ai-vis__group-body">
+                                <template if:true={group.subgroups}>
+                                    <template for:each={group.subgroups} for:item="subgroup">
+                                        <details key={subgroup.key} class="merge-ai-vis__subgroup" open={subgroup.initiallyExpanded}>
+                                            <summary class="merge-ai-vis__subgroup-summary">
+                                                <span>{subgroup.label}</span>
+                                                <span class="merge-ai-vis__subgroup-count">({subgroup.cardCount})</span>
+                                            </summary>
+                                            <div class="merge-ai-vis__subgroup-body">
+                                                <template for:each={subgroup.cards} for:item="card">
+                                                    <details key={card.changeId} class="merge-ai-vis-card" open={card.initiallyOpen}>
+                                                        <summary class="merge-ai-vis-card__summary">
+                                                            <lightning-icon icon-name={card.entityIcon} size="xx-small" class="merge-ai-vis-card__icon" alternative-text=""></lightning-icon>
+                                                            <span class="merge-ai-vis-card__title">{card.entityLabel}</span>
+                                                            <template if:true={card.relativePath}>
+                                                                <span class="merge-ai-vis-card__path">{card.relativePath}</span>
+                                                            </template>
+                                                            <span class="merge-ai-vis-card__resolution">{card.resolutionLabel}</span>
+                                                            <template if:true={card.showUserSelection}>
+                                                                <span class="merge-ai-vis-card__selection">
+                                                                    <lightning-icon icon-name="utility:check" size="xx-small" alternative-text="Selected"></lightning-icon>
+                                                                    Your selection
+                                                                </span>
+                                                            </template>
+                                                        </summary>
+                                                        <div class="merge-ai-vis-card__body">
+                                                            <div class="merge-ai-vis-card__compare">
+                                                                <div class={card.sourcePanelClass}>
+                                                                    <p class="merge-ai-vis-card__panel-heading">Source</p>
+                                                                    <template if:true={card.sourceBehavior}>
+                                                                        <p class="merge-ai-vis-card__panel-text">{card.sourceBehavior}</p>
+                                                                    </template>
+                                                                    <template if:true={card.sourceEvidenceNotice}>
+                                                                        <p class="merge-ai-vis-card__evidence">{card.sourceEvidenceNotice}</p>
+                                                                    </template>
+                                                                </div>
+                                                                <div class={card.destinationPanelClass}>
+                                                                    <p class="merge-ai-vis-card__panel-heading">Destination</p>
+                                                                    <template if:true={card.destinationBehavior}>
+                                                                        <p class="merge-ai-vis-card__panel-text">{card.destinationBehavior}</p>
+                                                                    </template>
+                                                                    <template if:true={card.destinationEvidenceNotice}>
+                                                                        <p class="merge-ai-vis-card__evidence">{card.destinationEvidenceNotice}</p>
+                                                                    </template>
+                                                                </div>
+                                                            </div>
+                                                            <p class="merge-ai-vis-card__connector" aria-hidden="true">↓</p>
+                                                            <div class="merge-ai-vis-card__merged">
+                                                                <p class="merge-ai-vis-card__merged-title">Final merged result</p>
+                                                                <template if:true={card.mergedBehavior}>
+                                                                    <p class="merge-ai-vis-card__panel-text">{card.mergedBehavior}</p>
+                                                                </template>
+                                                                <template if:true={card.proposedEvidenceNotice}>
+                                                                    <p class="merge-ai-vis-card__evidence">{card.proposedEvidenceNotice}</p>
+                                                                </template>
+                                                            </div>
+                                                            <template if:true={card.businessImpact}>
+                                                                <p class="merge-ai-vis-card__impact">
+                                                                    <span class="merge-ai-vis-card__impact-label">Functional impact: </span>
+                                                                    {card.businessImpact}
+                                                                </p>
+                                                            </template>
+                                                        </div>
+                                                    </details>
+                                                </template>
+                                            </div>
+                                        </details>
+                                    </template>
+                                </template>
+                                <template if:false={group.subgroups}>
+                                    <template for:each={group.cards} for:item="card">
+                                        <details key={card.changeId} class="merge-ai-vis-card" open={card.initiallyOpen}>
+                                            <summary class="merge-ai-vis-card__summary">
+                                                <lightning-icon icon-name={card.entityIcon} size="xx-small" class="merge-ai-vis-card__icon" alternative-text=""></lightning-icon>
+                                                <span class="merge-ai-vis-card__title">{card.entityLabel}</span>
+                                                <template if:true={card.relativePath}>
+                                                    <span class="merge-ai-vis-card__path">{card.relativePath}</span>
+                                                </template>
+                                                <span class="merge-ai-vis-card__resolution">{card.resolutionLabel}</span>
+                                                <template if:true={card.showUserSelection}>
+                                                    <span class="merge-ai-vis-card__selection">
+                                                        <lightning-icon icon-name="utility:check" size="xx-small" alternative-text="Selected"></lightning-icon>
+                                                        Your selection
+                                                    </span>
+                                                </template>
+                                            </summary>
+                                            <div class="merge-ai-vis-card__body">
+                                                <div class="merge-ai-vis-card__compare">
+                                                    <div class={card.sourcePanelClass}>
+                                                        <p class="merge-ai-vis-card__panel-heading">Source</p>
+                                                        <template if:true={card.sourceBehavior}>
+                                                            <p class="merge-ai-vis-card__panel-text">{card.sourceBehavior}</p>
+                                                        </template>
+                                                        <template if:true={card.sourceEvidenceNotice}>
+                                                            <p class="merge-ai-vis-card__evidence">{card.sourceEvidenceNotice}</p>
+                                                        </template>
+                                                    </div>
+                                                    <div class={card.destinationPanelClass}>
+                                                        <p class="merge-ai-vis-card__panel-heading">Destination</p>
+                                                        <template if:true={card.destinationBehavior}>
+                                                            <p class="merge-ai-vis-card__panel-text">{card.destinationBehavior}</p>
+                                                        </template>
+                                                        <template if:true={card.destinationEvidenceNotice}>
+                                                            <p class="merge-ai-vis-card__evidence">{card.destinationEvidenceNotice}</p>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                                <p class="merge-ai-vis-card__connector" aria-hidden="true">↓</p>
+                                                <div class="merge-ai-vis-card__merged">
+                                                    <p class="merge-ai-vis-card__merged-title">Final merged result</p>
+                                                    <template if:true={card.mergedBehavior}>
+                                                        <p class="merge-ai-vis-card__panel-text">{card.mergedBehavior}</p>
+                                                    </template>
+                                                    <template if:true={card.proposedEvidenceNotice}>
+                                                        <p class="merge-ai-vis-card__evidence">{card.proposedEvidenceNotice}</p>
+                                                    </template>
+                                                </div>
+                                                <template if:true={card.businessImpact}>
+                                                    <p class="merge-ai-vis-card__impact">
+                                                        <span class="merge-ai-vis-card__impact-label">Functional impact: </span>
+                                                        {card.businessImpact}
+                                                    </p>
+                                                </template>
+                                            </div>
+                                        </details>
+                                    </template>
+                                </template>
+                            </div>
+                        </details>
+                    </template>
+                </div>
+            </template>
+            <template if:false={useGroupedLayout}>
+                <div class="merge-ai-vis__cards">
+                    <template for:each={flatCards} for:item="card">
+                        <details key={card.changeId} class="merge-ai-vis-card" open={card.initiallyOpen}>
+                            <summary class="merge-ai-vis-card__summary">
+                                <lightning-icon icon-name={card.entityIcon} size="xx-small" class="merge-ai-vis-card__icon" alternative-text=""></lightning-icon>
+                                <span class="merge-ai-vis-card__title">{card.entityLabel}</span>
+                                <template if:true={card.groupLabel}>
+                                    <span class="merge-ai-vis-card__context">{card.groupLabel}</span>
+                                </template>
+                                <template if:true={card.relativePath}>
+                                    <span class="merge-ai-vis-card__path">{card.relativePath}</span>
+                                </template>
+                                <span class="merge-ai-vis-card__resolution">{card.resolutionLabel}</span>
+                                <template if:true={card.showUserSelection}>
+                                    <span class="merge-ai-vis-card__selection">
+                                        <lightning-icon icon-name="utility:check" size="xx-small" alternative-text="Selected"></lightning-icon>
+                                        Your selection
+                                    </span>
+                                </template>
+                            </summary>
+                            <div class="merge-ai-vis-card__body">
+                                <div class="merge-ai-vis-card__compare">
+                                    <div class={card.sourcePanelClass}>
+                                        <p class="merge-ai-vis-card__panel-heading">Source</p>
+                                        <template if:true={card.sourceBehavior}>
+                                            <p class="merge-ai-vis-card__panel-text">{card.sourceBehavior}</p>
+                                        </template>
+                                        <template if:true={card.sourceEvidenceNotice}>
+                                            <p class="merge-ai-vis-card__evidence">{card.sourceEvidenceNotice}</p>
+                                        </template>
+                                    </div>
+                                    <div class={card.destinationPanelClass}>
+                                        <p class="merge-ai-vis-card__panel-heading">Destination</p>
+                                        <template if:true={card.destinationBehavior}>
+                                            <p class="merge-ai-vis-card__panel-text">{card.destinationBehavior}</p>
+                                        </template>
+                                        <template if:true={card.destinationEvidenceNotice}>
+                                            <p class="merge-ai-vis-card__evidence">{card.destinationEvidenceNotice}</p>
+                                        </template>
+                                    </div>
+                                </div>
+                                <p class="merge-ai-vis-card__connector" aria-hidden="true">↓</p>
+                                <div class="merge-ai-vis-card__merged">
+                                    <p class="merge-ai-vis-card__merged-title">Final merged result</p>
+                                    <template if:true={card.mergedBehavior}>
+                                        <p class="merge-ai-vis-card__panel-text">{card.mergedBehavior}</p>
+                                    </template>
+                                    <template if:true={card.proposedEvidenceNotice}>
+                                        <p class="merge-ai-vis-card__evidence">{card.proposedEvidenceNotice}</p>
+                                    </template>
+                                </div>
+                                <template if:true={card.businessImpact}>
+                                    <p class="merge-ai-vis-card__impact">
+                                        <span class="merge-ai-vis-card__impact-label">Functional impact: </span>
+                                        {card.businessImpact}
+                                    </p>
+                                </template>
+                            </div>
+                        </details>
+                    </template>
+                </div>
+            </template>
+        </template>
+    </template>
+        </div>
+    </template>
+</template>

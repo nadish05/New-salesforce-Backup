@@ -144,17 +144,21 @@ export function applyApexManifestHydration(manifest, current = {}) {
             current.lwcMergePhaseStatus === 'COMPLETE' &&
             current.lwcPersistedEnvelope
         ) {
-            patch.lwcLiveCompletion = decorateLwcHistoricalCompletion(
-                current.lwcPersistedEnvelope,
-                current.lwcLiveCompletion
-            );
+            patch.lwcLiveCompletion = {
+                ...decorateLwcHistoricalCompletion(
+                    current.lwcPersistedEnvelope,
+                    current.lwcLiveCompletion
+                ),
+                apexCascadeSupersededOnly: true
+            };
         } else if (current.lwcLiveCompletion) {
             patch.lwcLiveCompletion = {
                 ...current.lwcLiveCompletion,
                 deploymentEvidenceSuperseded: true,
                 historicalPublicationOnly: true,
                 deployable: false,
-                preparedSourceCommitSha: null
+                preparedSourceCommitSha: null,
+                apexCascadeSupersededOnly: true
             };
         }
     }
@@ -164,6 +168,19 @@ export function applyApexManifestHydration(manifest, current = {}) {
     }
 
     return patch;
+}
+
+export function supersedeLwcLiveCompletionEvidence(liveCompletion) {
+    if (!liveCompletion || typeof liveCompletion !== 'object') {
+        return null;
+    }
+    return {
+        ...liveCompletion,
+        deploymentEvidenceSuperseded: true,
+        historicalPublicationOnly: true,
+        deployable: false,
+        preparedSourceCommitSha: null
+    };
 }
 
 export function decorateLwcHistoricalCompletion(envelope, existingLive) {
@@ -190,17 +207,38 @@ export function decorateLwcHistoricalCompletion(envelope, existingLive) {
     };
 }
 
-export function canShowRemergeApexAction(state) {
-    if (!state?.apexEligible) {
+export function isApexRecreationBlockedByRevertManifestPersistence(state) {
+    if (state?.apexPublicationReverted !== true) {
         return false;
     }
-    if (state?.mergePhaseStatus !== 'COMPLETE') {
+    return (
+        state?.apexRevertManifestPersistencePending === true ||
+        state?.apexManifestPersistenceUncertain === true
+    );
+}
+
+export function buildApexRevertManifestPersistenceKey({
+    deploymentPlanId,
+    comparisonId,
+    mergeBindingVersion,
+    historicalMergeSessionId
+}) {
+    return [
+        String(deploymentPlanId || '').trim(),
+        String(comparisonId || '').trim(),
+        String(mergeBindingVersion ?? ''),
+        String(historicalMergeSessionId || '').trim()
+    ].join('|');
+}
+
+export function canExecuteApexRemergeTransition(state) {
+    if (!state?.apexEligible) {
         return false;
     }
     if (state?.apexPublicationReverted !== true) {
         return false;
     }
-    if (state?.apexMergeInspectionMode === true) {
+    if (isApexRecreationBlockedByRevertManifestPersistence(state)) {
         return false;
     }
     if (state?.isAnyMergeGateActive === true) {
@@ -210,6 +248,23 @@ export function canShowRemergeApexAction(state) {
         return false;
     }
     if (state?.lwcGitMutationInFlight === true) {
+        return false;
+    }
+    const phase = state?.mergePhaseStatus;
+    if (phase !== 'COMPLETE' && phase !== 'IN_PROGRESS') {
+        return false;
+    }
+    return true;
+}
+
+export function canShowRemergeApexAction(state) {
+    if (!canExecuteApexRemergeTransition(state)) {
+        return false;
+    }
+    if (state?.mergePhaseStatus !== 'COMPLETE') {
+        return false;
+    }
+    if (state?.apexMergeInspectionMode === true) {
         return false;
     }
     return true;
@@ -240,12 +295,52 @@ export function buildRemergeApexTransition(state) {
     };
 }
 
-export function shouldPreserveLwcOnPostApexCompletion(lwcLiveCompletion) {
-    if (!lwcLiveCompletion) {
+/**
+ * Surviving LWC publication left COMPLETE after Apex-only revert cascade
+ * (not an independent LWC revert).
+ */
+export function hasSurvivingLwcPublicationAfterApexCascade(state) {
+    if (state?.lwcMergePhaseStatus !== 'COMPLETE') {
         return false;
     }
+    const live = state?.lwcLiveCompletion;
+    if (!live || typeof live !== 'object') {
+        return false;
+    }
+    if (live.restoredSourceLwcReverted === true) {
+        return false;
+    }
+    if (live.apexCascadeSupersededOnly !== true) {
+        return false;
+    }
+    return Boolean(String(live.lwcMergeSessionId || '').trim());
+}
+
+export function isApexRemergeBindingLifecycle(state) {
+    const manifest = state?.apexMergeManifest;
+    if (!manifest || manifest.deploymentEvidenceSuperseded !== true) {
+        return false;
+    }
+    if (state?.mergePhaseStatus === 'IN_PROGRESS') {
+        return true;
+    }
+    return state?.apexPublicationReverted === true;
+}
+
+export function shouldPreserveSurvivingLwcOnApexRemergeBinding(state) {
     return (
-        lwcLiveCompletion.historicalPublicationOnly === true ||
-        lwcLiveCompletion.deploymentEvidenceSuperseded === true
+        hasSurvivingLwcPublicationAfterApexCascade(state) &&
+        isApexRemergeBindingLifecycle(state)
     );
+}
+
+export function shouldPreserveLwcOnPostApexCompletion(
+    lwcLiveCompletion,
+    state = {}
+) {
+    return hasSurvivingLwcPublicationAfterApexCascade({
+        ...state,
+        lwcLiveCompletion:
+            lwcLiveCompletion != null ? lwcLiveCompletion : state?.lwcLiveCompletion
+    });
 }

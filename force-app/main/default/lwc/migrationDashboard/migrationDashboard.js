@@ -72,6 +72,7 @@ import {
 import {
     assessApexAbandonmentEligibility,
     assessLwcAbandonmentEligibility,
+    isActiveMergeWorkspaceDetailStale,
     isStaleMergeWorkspaceEvent,
     resolvePostAbandonmentRouting
 } from './mergeAbandonmentModel';
@@ -79,7 +80,9 @@ import {
 import {
     buildPersistedParticipationRecord,
     mergeParticipationIntoReviewPayload,
-    parseParticipationFromReviewJson
+    normalizeActiveMergeSessionId,
+    parseParticipationFromReviewJson,
+    resolveHydratedActiveMergeSessionIdentity
 } from './mergeParticipationPersistence';
 
 import { resolveStage4HydrationPrecedence } from './mergeParticipationHydration';
@@ -109,6 +112,7 @@ import {
 
 import {
     applyPreparedSourceHandoff,
+    mergePhaseSkipped,
     readPreparedShaFromApexManifest,
     readPreparedShaFromLwcEnvelope,
     resolvePreparedSourceCommitSha,
@@ -117,12 +121,17 @@ import {
 
 import {
     applyApexManifestHydration,
+    buildApexRevertManifestPersistenceKey,
     buildRemergeApexTransition,
     buildSupersededApexManifestPatch,
+    canExecuteApexRemergeTransition,
     canShowRemergeApexAction,
+    isApexRecreationBlockedByRevertManifestPersistence,
     decorateLwcHistoricalCompletion,
     resolveHistoricalApexMergeSessionId,
-    shouldPreserveLwcOnPostApexCompletion
+    shouldPreserveLwcOnPostApexCompletion,
+    shouldPreserveSurvivingLwcOnApexRemergeBinding,
+    supersedeLwcLiveCompletionEvidence
 } from './apexPublicationLifecycle';
 
 import {
@@ -136,6 +145,31 @@ import {
     requiresCombinedSourceRecoveryVerification,
     validateCombinedSourceVerificationResponse
 } from './combinedSourceRecovery';
+
+import {
+    buildConfirmedRevertGuidanceMessage,
+    buildRestoredSourceAdmissionContext,
+    isOrdinaryCommitPinDeploymentEligible,
+    isRestoredSourceDeploymentEligible,
+    resolveLwcRestoredSourceRole,
+    RESTORED_SOURCE_ROLE,
+    applyDeploymentPackageSourceTransport,
+    applyRestoredSourceAdmissionToDeploymentPackage
+} from './restoredSourceAdmission';
+
+import {
+    assessPersistedRestoredSourceRevertPlan,
+    buildReloadParticipationMarkerPatch,
+    buildRestoredSourceSessionRecoveryVerification,
+    readPersistedLwcPublicationRevertState
+} from './restoredSourceReloadRecovery';
+
+import { buildGitRevertVerificationEvidence } from 'c/gitWorkspaceContract';
+
+import readApexMergeSessionForRecovery
+from '@salesforce/apex/ApexMergeController.readApexMergeSessionForRecovery';
+import readLwcMergeSessionForRecovery
+from '@salesforce/apex/LwcMergeController.readLwcMergeSessionForRecovery';
 
 import {
     formatAsyncOperationStartFailureMessage,
@@ -1510,6 +1544,12 @@ export default class MigrationDashboard extends LightningElement {
                     planId
                 )
                     .then(() =>
+                        this._attemptRestoredSourceAdmissionReloadRecovery(
+                            loadComparisonId,
+                            planId
+                        )
+                    )
+                    .then(() =>
                         this._hydrateRollbackContext(loadComparisonId).then(
                             () => planId
                         )
@@ -1581,6 +1621,11 @@ export default class MigrationDashboard extends LightningElement {
         this._latestDeploymentValidationCompletedAt =
             state.latestDeploymentValidationCompletedAt || null;
 
+        this._reconstructMergeScopeKeysForDeploymentPlan(
+            comparisonId,
+            this.currentDeploymentPlanId
+        );
+
         if (state.latestApexMergeManifestJson) {
             try {
                 const manifest = JSON.parse(state.latestApexMergeManifestJson);
@@ -1632,12 +1677,28 @@ export default class MigrationDashboard extends LightningElement {
                         userMessage: null,
                         reasons: []
                     };
-                    if (apexReverted) {
+                    if (readPersistedLwcPublicationRevertState(envelope)) {
                         this.lwcDeploymentReadinessSuspended = true;
-                        this.lwcLiveCompletion = decorateLwcHistoricalCompletion(
-                            envelope,
-                            this.lwcLiveCompletion
+                        this.lwcLiveCompletion = {
+                            ...decorateLwcHistoricalCompletion(
+                                envelope,
+                                this.lwcLiveCompletion
+                            ),
+                            restoredSourceLwcReverted: true,
+                            apexCascadeSupersededOnly: false
+                        };
+                        this.lwcHydrationMessage = buildConfirmedRevertGuidanceMessage(
+                            this._getLwcBindingEvaluationState()
                         );
+                    } else if (apexReverted) {
+                        this.lwcDeploymentReadinessSuspended = true;
+                        this.lwcLiveCompletion = {
+                            ...decorateLwcHistoricalCompletion(
+                                envelope,
+                                this.lwcLiveCompletion
+                            ),
+                            apexCascadeSupersededOnly: true
+                        };
                     } else {
                         const prepared = readPreparedShaFromLwcEnvelope(envelope);
                         if (prepared) {
@@ -1683,6 +1744,11 @@ export default class MigrationDashboard extends LightningElement {
         this._applyStage4HydrationPrecedence(state);
 
         this._reconcileStage4SubPhaseAfterHydration();
+
+        this._hydrateActiveMergeSessionIdentityFromParticipation(
+            state,
+            comparisonId
+        );
 
         if (state.latestReviewJson) {
             try {
@@ -1736,6 +1802,15 @@ export default class MigrationDashboard extends LightningElement {
         }
 
         this._applySupersededDeploymentEvidenceHydrationGuards();
+
+        if (
+            readPersistedLwcPublicationRevertState(this.lwcPersistedEnvelope) ||
+            this.lwcLiveCompletion?.restoredSourceLwcReverted === true
+        ) {
+            this.lwcHydrationMessage = buildConfirmedRevertGuidanceMessage(
+                this._getLwcBindingEvaluationState()
+            );
+        }
 
         if (this.selectedComparison === comparisonId) {
             this._deriveLifecycleStageFromPlanSnapshots();
@@ -5200,6 +5275,39 @@ get showStage4ApexMergeWorkspace() {
     return shouldMountApexMergeWorkspace(this._getDashboardGateState());
 }
 
+/**
+ * Active editable session for child resume (inspection uses completed manifest id).
+ */
+get apexResumeMergeSessionId() {
+    if (this.apexMergeInspectionMode === true) {
+        return this.mergeSessionId;
+    }
+    if (
+        this.mergePhaseStatus === 'IN_PROGRESS' &&
+        this.activeApexMergeSessionId
+    ) {
+        return this.activeApexMergeSessionId;
+    }
+    return null;
+}
+
+/**
+ * Active editable session for LWC child resume (inspection uses sealed manifest id).
+ */
+get lwcResumeMergeSessionId() {
+    if (this.lwcMergeInspectionMode === true) {
+        return this.lwcMergeSessionId;
+    }
+    if (
+        this.lwcMergePhaseStatus === 'IN_PROGRESS' &&
+        this.activeLwcMergeSessionId &&
+        this.lwcPublicationRecoveryRequired !== true
+    ) {
+        return this.activeLwcMergeSessionId;
+    }
+    return null;
+}
+
 get showStage4ReviewSection() {
     return (
         this.isStage4Workspace &&
@@ -5236,11 +5344,24 @@ get showViewApexMergeButton() {
     return canShowViewApexMergeAction(gateState);
 }
 
+get apexRecreationBlockedByRevertManifestPersistence() {
+    return isApexRecreationBlockedByRevertManifestPersistence({
+        apexPublicationReverted: this.apexPublicationReverted,
+        apexRevertManifestPersistencePending:
+            this.apexRevertManifestPersistencePending,
+        apexManifestPersistenceUncertain: this.apexManifestPersistenceUncertain
+    });
+}
+
 get showRemergeApexButton() {
     return canShowRemergeApexAction({
         apexEligible: this.requiresApexMergeForCurrentPlan,
         mergePhaseStatus: this.mergePhaseStatus,
         apexPublicationReverted: this.apexPublicationReverted,
+        apexRevertManifestPersistencePending:
+            this.apexRevertManifestPersistencePending,
+        apexManifestPersistenceUncertain: this.apexManifestPersistenceUncertain,
+        apexMergeManifest: this.apexMergeManifest,
         apexMergeInspectionMode: this.apexMergeInspectionMode,
         isAnyMergeGateActive: this.isAnyMergeGateActive,
         deployCompleted: this.deployCompleted,
@@ -5252,17 +5373,32 @@ get apexPublicationRevertReviewMessage() {
     if (this.apexPublicationReverted !== true) {
         return null;
     }
-    const lwcPreserved =
-        this.lwcMergePhaseStatus === 'COMPLETE' &&
-        Boolean(this.lwcLiveCompletion);
-    const lwcClause = lwcPreserved
-        ? ' LWC published changes on the source branch are preserved.'
-        : '';
+    if (
+        !this.requiresApexMergeForCurrentPlan ||
+        mergePhaseSkipped(this.mergePhaseStatus)
+    ) {
+        return null;
+    }
+    const admissionState = {
+        ...this._getLwcBindingEvaluationState(),
+        mergeSessionId: this.mergeSessionId,
+        restoredSourceAdmissionContext: this.restoredSourceAdmissionContext,
+        apexRevertManifestPersistencePending:
+            this.apexRevertManifestPersistencePending
+    };
+    const lwcRole = resolveLwcRestoredSourceRole(admissionState);
+    let lwcClause = '';
+    if (lwcRole === RESTORED_SOURCE_ROLE.SURVIVING_PUBLICATION) {
+        lwcClause =
+            ' Active LWC publication evidence remains available for deployment binding.';
+    }
     const persistenceClause =
-        this.apexManifestPersistenceUncertain === true
+        this.apexManifestPersistenceUncertain === true ||
+        this.apexRevertManifestPersistencePending === true
             ? ' Reverted-state persistence could not be confirmed; deployment remains blocked until storage is verified.'
             : '';
-    return `Apex publication was reverted on the source branch.${lwcClause} Previous deployment verification is no longer valid. Re-merge Apex and re-establish deployment evidence before continuing.${persistenceClause}`;
+    const continueClause = ` ${buildConfirmedRevertGuidanceMessage(admissionState)}`;
+    return `Apex publication was reverted on the source branch.${lwcClause}${continueClause}${persistenceClause}`;
 }
 
 get showViewLwcMergeButton() {
@@ -5335,14 +5471,8 @@ handleReturnToReviewFromApex() {
     this.showDeploymentReview = true;
 }
 
-handleRemergeApex() {
-    if (!this.showRemergeApexButton) {
-        return;
-    }
-    const transition = buildRemergeApexTransition({
-        apexMergeManifest: this.apexMergeManifest,
-        mergeSessionId: this.mergeSessionId
-    });
+_applyApexRemergeTransition(transition) {
+    this.activeApexMergeSessionId = null;
     this.mergePhaseStatus = transition.mergePhaseStatus;
     this.mergeSessionId = transition.mergeSessionId;
     this.apexMergeInspectionMode = transition.apexMergeInspectionMode;
@@ -5363,6 +5493,64 @@ handleRemergeApex() {
     this._persistMergeParticipationSnapshot({
         mergePhaseStatus: this.mergePhaseStatus
     });
+}
+
+handleRemergeApex() {
+    if (!this.showRemergeApexButton) {
+        return;
+    }
+    const transition = buildRemergeApexTransition({
+        apexMergeManifest: this.apexMergeManifest,
+        mergeSessionId: this.mergeSessionId
+    });
+    this._applyApexRemergeTransition(transition);
+}
+
+handleRequestApexRemerge(event) {
+    const detail = event?.detail || {};
+    if (
+        detail.comparisonId &&
+        detail.comparisonId !== this.selectedComparison
+    ) {
+        return;
+    }
+    if (
+        detail.deploymentPlanId &&
+        detail.deploymentPlanId !== this.currentDeploymentPlanId
+    ) {
+        return;
+    }
+    const manifestSuperseded =
+        this.apexMergeManifest?.deploymentEvidenceSuperseded === true;
+    const publicationReverted =
+        this.apexPublicationReverted === true ||
+        (detail.sessionRevertedConfirmed === true && manifestSuperseded === true);
+    if (!publicationReverted) {
+        return;
+    }
+    if (
+        !canExecuteApexRemergeTransition({
+            apexEligible: this.requiresApexMergeForCurrentPlan,
+            mergePhaseStatus: this.mergePhaseStatus,
+            apexPublicationReverted: true,
+            apexRevertManifestPersistencePending:
+                this.apexRevertManifestPersistencePending,
+            apexManifestPersistenceUncertain:
+                this.apexManifestPersistenceUncertain,
+            apexMergeManifest: this.apexMergeManifest,
+            isAnyMergeGateActive: this.isAnyMergeGateActive,
+            deployCompleted: this.deployCompleted,
+            lwcGitMutationInFlight: this.lwcGitMutationInFlight
+        })
+    ) {
+        return;
+    }
+    const transition = buildRemergeApexTransition({
+        apexMergeManifest: this.apexMergeManifest,
+        mergeSessionId: this.mergeSessionId
+    });
+    this._applyApexRemergeTransition(transition);
+    detail.handled = true;
 }
 
 handleViewLwcMerge() {
@@ -5470,7 +5658,142 @@ _clearLwcValidationBinding() {
     this._validationStartContext = null;
 }
 
+_clearRestoredSourceAdmissionContext() {
+    this.restoredSourceAdmissionContext = null;
+    this._pendingApexRestoredSourceRevertEvidence = null;
+}
+
+_tryApplyRestoredSourceAdmissionFromRevert(detail = {}) {
+    const state = {
+        ...this._getLwcBindingEvaluationState(),
+        mergeSessionId: this.mergeSessionId,
+        restoredSourceAdmissionContext: this.restoredSourceAdmissionContext,
+        apexRevertManifestPersistencePending:
+            this.apexRevertManifestPersistencePending
+    };
+    const ctx = buildRestoredSourceAdmissionContext(state, detail);
+    if (ctx) {
+        this.restoredSourceAdmissionContext = ctx;
+        return true;
+    }
+    return false;
+}
+
+_buildRestoredSourceReloadAssessmentState() {
+    return {
+        ...this._getLwcBindingEvaluationState(),
+        savedComparisonResults: this.savedComparisonResults,
+        mergeSessionId: this.mergeSessionId,
+        apexMergeManifest: this.apexMergeManifest,
+        apexPublicationReverted: this.apexPublicationReverted,
+        mergePhaseStatus: this.mergePhaseStatus,
+        lwcMergePhaseStatus: this.lwcMergePhaseStatus,
+        lwcPersistedEnvelope: this.lwcPersistedEnvelope,
+        lwcLiveCompletion: this.lwcLiveCompletion,
+        lwcMergeSessionId: this.lwcMergeSessionId,
+        apexRevertManifestPersistencePending:
+            this.apexRevertManifestPersistencePending,
+        apexManifestPersistenceUncertain: this.apexManifestPersistenceUncertain,
+        lwcGitMutationInFlight: this.lwcGitMutationInFlight
+    };
+}
+
+_attemptRestoredSourceAdmissionReloadRecovery(comparisonId, deploymentPlanId) {
+    if (
+        !comparisonId ||
+        !deploymentPlanId ||
+        this.selectedComparison !== comparisonId ||
+        this.currentDeploymentPlanId !== deploymentPlanId
+    ) {
+        return Promise.resolve();
+    }
+    if (
+        isRestoredSourceDeploymentEligible(this._getLwcBindingEvaluationState())
+    ) {
+        return Promise.resolve();
+    }
+
+    const assessment = assessPersistedRestoredSourceRevertPlan(
+        this._buildRestoredSourceReloadAssessmentState()
+    );
+    if (!assessment.eligibleForRecovery) {
+        return Promise.resolve();
+    }
+
+    const markerPatch = buildReloadParticipationMarkerPatch(
+        this._buildRestoredSourceReloadAssessmentState(),
+        assessment
+    );
+    if (markerPatch.lwcLiveCompletion) {
+        this.lwcLiveCompletion = markerPatch.lwcLiveCompletion;
+    }
+
+    const requestId = ++this._restoredSourceReloadRecoveryRequestId;
+    const recoveryVerificationJson = JSON.stringify(
+        buildRestoredSourceSessionRecoveryVerification()
+    );
+    const readPromise =
+        assessment.recoveryTarget === 'APEX'
+            ? readApexMergeSessionForRecovery({
+                  comparisonId,
+                  deploymentPlanId,
+                  mergeSessionId: assessment.apexMergeSessionId,
+                  recoveryVerificationJson
+              })
+            : readLwcMergeSessionForRecovery({
+                  comparisonId,
+                  deploymentPlanId,
+                  lwcMergeSessionId: assessment.lwcMergeSessionId,
+                  recoveryVerificationJson
+              });
+
+    return readPromise
+        .then((raw) => {
+            if (
+                requestId !== this._restoredSourceReloadRecoveryRequestId ||
+                this.selectedComparison !== comparisonId ||
+                this.currentDeploymentPlanId !== deploymentPlanId
+            ) {
+                return;
+            }
+            let payload = null;
+            try {
+                payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            } catch {
+                return;
+            }
+            if (!payload || payload.success === false) {
+                return;
+            }
+            const evidence = buildGitRevertVerificationEvidence(payload, {
+                salesforcePersistenceConfirmed:
+                    assessment.salesforcePersistenceConfirmed === true
+            });
+            if (this._tryApplyRestoredSourceAdmissionFromRevert(evidence)) {
+                this.lwcDeploymentReadinessSuspended = false;
+                if (assessment.apexReverted) {
+                    this.apexDeploymentReadinessSuspended = false;
+                }
+                const guidanceState = this._getLwcBindingEvaluationState();
+                if (
+                    assessment.lwcReverted ||
+                    assessment.apexReverted
+                ) {
+                    this.lwcHydrationMessage =
+                        buildConfirmedRevertGuidanceMessage(guidanceState);
+                }
+            }
+        })
+        .catch((error) => {
+            console.error(
+                'Restored-source reload recovery read failed',
+                error
+            );
+        });
+}
+
 _clearLwcMergeState() {
+    this.activeLwcMergeSessionId = null;
     this.lwcMergePhaseStatus = 'NOT_REQUIRED';
     this.lwcMergeScopeKey = '';
     this.lwcMergeBindingVersion = 0;
@@ -5550,6 +5873,12 @@ _getLwcBindingEvaluationState() {
             this.combinedSourceVerificationInFlight,
         currentDeploymentPlanId: this.currentDeploymentPlanId,
         selectedComparison: this.selectedComparison,
+        comparisonId: this.selectedComparison,
+        deploymentPlanId: this.currentDeploymentPlanId,
+        mergeSessionId: this.mergeSessionId,
+        restoredSourceAdmissionContext: this.restoredSourceAdmissionContext,
+        apexRevertManifestPersistencePending:
+            this.apexRevertManifestPersistencePending,
         metadataScopeFingerprint: buildMetadataScopeFingerprint(
             this._buildDeploymentPackageSelectedMetadata()
         )
@@ -5678,35 +6007,240 @@ _getPublicationRecoveryEvaluationState() {
     };
 }
 
+_reconstructMergeScopeKeysForDeploymentPlan(comparisonId, deploymentPlanId) {
+    if (!comparisonId || !deploymentPlanId) {
+        return;
+    }
+    this.mergeScopeKey = buildMergeScopeKey(comparisonId, deploymentPlanId);
+    this.lwcMergeScopeKey = buildLwcMergeScopeKey(
+        comparisonId,
+        deploymentPlanId
+    );
+}
+
+_getActiveMergeSessionCaptureContext() {
+    const lwcLive = this.lwcLiveCompletion;
+    return {
+        comparisonId: this.selectedComparison,
+        deploymentPlanId: this.currentDeploymentPlanId,
+        mergeScopeKey: this.mergeScopeKey,
+        mergeSessionId: this.mergeSessionId,
+        acceptedApexSessionId: this.activeApexMergeSessionId,
+        acceptedLwcSessionId: this.activeLwcMergeSessionId,
+        lwcMergeSessionId: this.lwcMergeSessionId,
+        abandonGeneration: this.mergeAbandonGeneration,
+        mergePhaseStatus: this.mergePhaseStatus,
+        lwcMergeInspectionMode: this.lwcMergeInspectionMode === true,
+        lwcLiveCompletionHistoricalSessionId:
+            lwcLive?.deploymentEvidenceSuperseded === true
+                ? lwcLive.lwcMergeSessionId
+                : null,
+        lwcLiveCompletionDeploymentEvidenceSuperseded:
+            lwcLive?.deploymentEvidenceSuperseded === true,
+        apexPublicationReverted: this.apexPublicationReverted === true,
+        apexMergeManifestDeploymentEvidenceSuperseded:
+            this.apexMergeManifest?.deploymentEvidenceSuperseded === true
+    };
+}
+
+_clearActiveApexMergeSessionIdentityForChildReset() {
+    if (!this.activeApexMergeSessionId) {
+        return;
+    }
+    this.activeApexMergeSessionId = null;
+    this._persistMergeParticipationSnapshot();
+}
+
+_hydrateActiveMergeSessionIdentityFromParticipation(state, comparisonId) {
+    if (
+        !state?.latestReviewJson ||
+        !this.currentDeploymentPlanId ||
+        this.selectedComparison !== comparisonId
+    ) {
+        this.activeApexMergeSessionId = null;
+        this.activeLwcMergeSessionId = null;
+        return;
+    }
+
+    const participation = parseParticipationFromReviewJson(
+        state.latestReviewJson
+    );
+    const hydrated = resolveHydratedActiveMergeSessionIdentity(
+        participation,
+        {
+            comparisonId: this.selectedComparison,
+            deploymentPlanId: this.currentDeploymentPlanId,
+            mergeScopeKey: this.mergeScopeKey,
+            lwcMergeScopeKey: this.lwcMergeScopeKey,
+            mergePhaseStatus: this.mergePhaseStatus,
+            lwcMergePhaseStatus: this.lwcMergePhaseStatus,
+            apexMergeInspectionMode: this.apexMergeInspectionMode === true,
+            lwcMergeInspectionMode: this.lwcMergeInspectionMode === true,
+            lwcPublicationRecoveryRequired:
+                this.lwcPublicationRecoveryRequired === true
+        }
+    );
+    this.activeApexMergeSessionId = hydrated.activeApexMergeSessionId;
+    this.activeLwcMergeSessionId = hydrated.activeLwcMergeSessionId;
+}
+
+_captureActiveApexMergeSessionIdentity(sessionId, mergeScopeKey) {
+    const normalized = normalizeActiveMergeSessionId(sessionId);
+    if (
+        !normalized ||
+        this.apexMergeInspectionMode === true ||
+        this.mergePhaseStatus !== 'IN_PROGRESS'
+    ) {
+        return false;
+    }
+    if (
+        isActiveMergeWorkspaceDetailStale(
+            {
+                comparisonId: this.selectedComparison,
+                deploymentPlanId: this.currentDeploymentPlanId,
+                mergeSessionId: normalized,
+                mergeScopeKey
+            },
+            this._getActiveMergeSessionCaptureContext()
+        )
+    ) {
+        return false;
+    }
+    if (
+        mergeScopeKey &&
+        this.mergeScopeKey &&
+        mergeScopeKey !== this.mergeScopeKey
+    ) {
+        return false;
+    }
+    if (normalized === this.activeApexMergeSessionId) {
+        return 'unchanged';
+    }
+    this.activeApexMergeSessionId = normalized;
+    this._persistMergeParticipationSnapshot();
+    return 'changed';
+}
+
+_captureActiveLwcMergeSessionIdentity(sessionId) {
+    const normalized = normalizeActiveMergeSessionId(sessionId);
+    if (
+        !normalized ||
+        this.lwcMergeInspectionMode === true ||
+        this.lwcMergePhaseStatus !== 'IN_PROGRESS' ||
+        this.lwcPublicationRecoveryRequired === true
+    ) {
+        return false;
+    }
+    if (
+        isActiveMergeWorkspaceDetailStale(
+            {
+                comparisonId: this.selectedComparison,
+                deploymentPlanId: this.currentDeploymentPlanId,
+                lwcMergeSessionId: normalized
+            },
+            this._getActiveMergeSessionCaptureContext()
+        )
+    ) {
+        return false;
+    }
+    if (normalized === this.activeLwcMergeSessionId) {
+        return 'unchanged';
+    }
+    this.activeLwcMergeSessionId = normalized;
+    this._persistMergeParticipationSnapshot();
+    return 'changed';
+}
+
 _persistMergeParticipationSnapshot(extra = {}) {
     if (!this.currentDeploymentPlanId) {
         return;
     }
+    const comparisonId = this.selectedComparison;
+    const deploymentPlanId = this.currentDeploymentPlanId;
     const record = buildPersistedParticipationRecord({
-        comparisonId: this.selectedComparison,
-        deploymentPlanId: this.currentDeploymentPlanId,
+        comparisonId,
+        deploymentPlanId,
         mergeScopeKey: this.mergeScopeKey,
         lwcMergeScopeKey: this.lwcMergeScopeKey,
-        mergePhaseStatus: this.mergePhaseStatus,
-        lwcMergePhaseStatus: this.lwcMergePhaseStatus,
+        mergePhaseStatus: extra.mergePhaseStatus || this.mergePhaseStatus,
+        lwcMergePhaseStatus:
+            extra.lwcMergePhaseStatus || this.lwcMergePhaseStatus,
         lwcPublicationRecoveryRequired: this.lwcPublicationRecoveryRequired,
         lwcRecoverySessionId: this.lwcRecoverySessionId,
         lwcRecoveryReason: extra.lwcRecoveryReason || this.lwcHydrationMessage,
+        activeApexMergeSessionId: this.activeApexMergeSessionId,
+        activeLwcMergeSessionId: this.activeLwcMergeSessionId,
         ...extra
     });
     const payload = mergeParticipationIntoReviewPayload(
         this.deploymentReviewData,
         record
     );
-    this._persistPlanSnapshot(
-        saveLatestReviewSnapshot,
-        {
-            deploymentPlanId: this.currentDeploymentPlanId,
-            reviewJson: JSON.stringify(payload),
-            status: this.deploymentReviewData ? 'COMPLETED' : 'PARTICIPATION'
-        },
-        'Merge participation'
-    );
+    const reviewJson = JSON.stringify(payload);
+    const status = this.deploymentReviewData ? 'COMPLETED' : 'PARTICIPATION';
+
+    this._mergeParticipationPersistChain = (
+        this._mergeParticipationPersistChain || Promise.resolve()
+    )
+        .then(() =>
+            saveLatestReviewSnapshot({
+                deploymentPlanId,
+                reviewJson,
+                status
+            })
+        )
+        .then((result) => {
+            if (
+                this.selectedComparison !== comparisonId ||
+                this.currentDeploymentPlanId !== deploymentPlanId
+            ) {
+                return result;
+            }
+            if (!result || result.success !== true) {
+                console.error(
+                    'Merge participation snapshot save failed:',
+                    result ? result.message : 'Unknown error'
+                );
+                this.dispatchEvent(
+                    new ShowToastEvent({
+                        title: 'Warning',
+                        message:
+                            'Merge participation completed, but could not be saved for restore after refresh.',
+                        variant: 'warning',
+                        mode: 'dismissable'
+                    })
+                );
+            }
+            return result;
+        })
+        .catch((error) => {
+            if (
+                this.selectedComparison === comparisonId &&
+                this.currentDeploymentPlanId === deploymentPlanId
+            ) {
+                console.error(
+                    'Merge participation snapshot save error:',
+                    error
+                );
+                this.dispatchEvent(
+                    new ShowToastEvent({
+                        title: 'Warning',
+                        message:
+                            'Merge participation completed, but could not be saved for restore after refresh.',
+                        variant: 'warning',
+                        mode: 'dismissable'
+                    })
+                );
+            }
+            return undefined;
+        });
+
+    if (typeof reviewJson === 'string' && reviewJson.length > 0) {
+        // eslint-disable-next-line no-console
+        console.info(
+            'Merge participation snapshot charLength=' + reviewJson.length
+        );
+    }
 }
 
 _getValidationBindingState(extra = {}) {
@@ -5747,6 +6281,8 @@ _assertDeploymentPackageLwcAdmission(deploymentPackage, deploymentMode) {
 _clearApexMergeState() {
     this.stage4SubPhase = 'REVIEW';
     this.mergePhaseStatus = 'NOT_REQUIRED';
+    this.activeApexMergeSessionId = null;
+    this.activeLwcMergeSessionId = null;
     this.mergeSessionId = null;
     this.apexMergeManifest = null;
     this.mergeBindingVersion = 0;
@@ -5838,12 +6374,14 @@ handleConfirmAbandonMerge() {
 
     if (routing.clearApexSession) {
         this.mergeSessionId = null;
+        this.activeApexMergeSessionId = null;
         this.apexMergeManifest = null;
         this.mergeBindingVersion = 0;
         this.validationBindingVersion = null;
         this.apexWorkspaceEvidence = null;
     }
     if (routing.clearLwcSession) {
+        this.activeLwcMergeSessionId = null;
         this.lwcMergeSessionId = null;
         this.lwcMergeInspectionMode = false;
         this.lwcWorkspaceEvidence = null;
@@ -5877,33 +6415,44 @@ handleChangeMergeOptions() {
 handleApexMergeWorkspaceEvidence(event) {
     const detail = event?.detail || {};
     if (
-        detail.comparisonId &&
-        detail.comparisonId !== this.selectedComparison
-    ) {
-        return;
-    }
-    if (
-        detail.deploymentPlanId &&
-        detail.deploymentPlanId !== this.currentDeploymentPlanId
+        isActiveMergeWorkspaceDetailStale(
+            detail,
+            this._getActiveMergeSessionCaptureContext()
+        )
     ) {
         return;
     }
     this.apexWorkspaceEvidence = { ...detail };
+    if (detail.mergeSessionId) {
+        this._captureActiveApexMergeSessionIdentity(
+            detail.mergeSessionId,
+            detail.mergeScopeKey
+        );
+    }
 }
 
 handleLwcMergeWorkspaceEvidence(event) {
     const detail = event?.detail || {};
     if (
-        detail.comparisonId &&
-        detail.comparisonId !== this.selectedComparison
+        isActiveMergeWorkspaceDetailStale(
+            detail,
+            this._getActiveMergeSessionCaptureContext()
+        )
     ) {
         return;
     }
     if (
-        detail.deploymentPlanId &&
-        detail.deploymentPlanId !== this.currentDeploymentPlanId
+        this.lwcMergeInspectionMode === true &&
+        this.lwcLiveCompletion?.deploymentEvidenceSuperseded === true &&
+        detail.lwcMergeSessionId &&
+        this.lwcLiveCompletion.lwcMergeSessionId &&
+        detail.lwcMergeSessionId !== this.lwcLiveCompletion.lwcMergeSessionId &&
+        detail.mutationInFlight !== true &&
+        detail.persistInFlight !== true
     ) {
-        return;
+        this._transitionFromRevertedLwcInspectionToActiveMerge(
+            detail.lwcMergeSessionId
+        );
     }
     this.lwcWorkspaceEvidence = { ...detail };
     if (
@@ -5914,6 +6463,13 @@ handleLwcMergeWorkspaceEvidence(event) {
         (detail.mutationInFlight === true || detail.persistInFlight === true)
     ) {
         return;
+    }
+    if (
+        detail.lwcMergeSessionId &&
+        detail.sealed !== true &&
+        detail.completionEmitted !== true
+    ) {
+        this._captureActiveLwcMergeSessionIdentity(detail.lwcMergeSessionId);
     }
     if (
         detail.mutationInFlight === true ||
@@ -6011,12 +6567,14 @@ handleConfirmMergeParticipation() {
     this._persistMergeParticipationSnapshot();
     if (result.mergePhaseStatus === 'IN_PROGRESS') {
         this.mergeSessionId = null;
+        this.activeApexMergeSessionId = null;
         this.apexMergeManifest = null;
         this.mergeBindingVersion = 0;
         this.validationBindingVersion = null;
     }
     if (result.lwcMergePhaseStatus === 'IN_PROGRESS') {
         this.lwcMergeSessionId = null;
+        this.activeLwcMergeSessionId = null;
         this.lwcMergeInspectionMode = false;
     }
 }
@@ -6088,6 +6646,8 @@ _configureApexMergePhaseAfterPlanCreate() {
     this.showDeploymentReview = initial.showDeploymentReview;
 
     this.mergeSessionId = null;
+    this.activeApexMergeSessionId = null;
+    this.activeLwcMergeSessionId = null;
     this.apexMergeManifest = null;
     this.mergeBindingVersion = 0;
     this.validationBindingVersion = null;
@@ -6105,6 +6665,25 @@ _configureApexMergePhaseAfterPlanCreate() {
 
 handleApexMergeBindingChange(event) {
     const detail = event?.detail || {};
+    if (
+        isActiveMergeWorkspaceDetailStale(
+            detail,
+            this._getActiveMergeSessionCaptureContext()
+        )
+    ) {
+        return;
+    }
+    if (
+        !normalizeActiveMergeSessionId(detail.mergeSessionId) &&
+        this.mergePhaseStatus === 'IN_PROGRESS'
+    ) {
+        this._clearActiveApexMergeSessionIdentityForChildReset();
+    } else if (detail.mergeSessionId) {
+        this._captureActiveApexMergeSessionIdentity(
+            detail.mergeSessionId,
+            detail.mergeScopeKey
+        );
+    }
     const sessionContinuity =
         Boolean(detail.mergeSessionId) &&
         detail.mergeSessionId === this.mergeSessionId;
@@ -6120,9 +6699,21 @@ handleApexMergeBindingChange(event) {
         return;
     }
 
+    const preserveSurvivingLwc = shouldPreserveSurvivingLwcOnApexRemergeBinding({
+        mergePhaseStatus: this.mergePhaseStatus,
+        apexPublicationReverted: this.apexPublicationReverted,
+        apexMergeManifest: this.apexMergeManifest,
+        lwcMergePhaseStatus: this.lwcMergePhaseStatus,
+        lwcLiveCompletion: this.lwcLiveCompletion
+    });
+
     this.mergeBindingVersion += 1;
     this.apexMergeManifest = null;
     this.mergePhaseStatus = 'IN_PROGRESS';
+    if (preserveSurvivingLwc) {
+        this._invalidatePostMergeDownstream();
+        return;
+    }
     const lwcMergeParticipating =
         this.lwcMergePhaseStatus === 'IN_PROGRESS' ||
         this.lwcMergePhaseStatus === 'PENDING_APEX' ||
@@ -6142,6 +6733,7 @@ handleApexMergeBindingChange(event) {
 handleApexMergeComplete(event) {
     const detail = event?.detail || {};
     this.mergeSessionId = detail.mergeSessionId || this.mergeSessionId;
+    this.activeApexMergeSessionId = null;
     this.apexMergeManifest =
         detail.apexMergeManifest || detail.manifest || null;
     this.mergeBindingVersion =
@@ -6155,7 +6747,8 @@ handleApexMergeComplete(event) {
         this.lwcMergePhaseStatus === 'COMPLETE' &&
         Boolean(this.lwcLiveCompletion);
     const preserveLwcHistorical = shouldPreserveLwcOnPostApexCompletion(
-        this.lwcLiveCompletion
+        this.lwcLiveCompletion,
+        { lwcMergePhaseStatus: this.lwcMergePhaseStatus }
     );
     if (this.requiresLwcMergeForCurrentPlan && this.lwcLiveCompletion) {
         if (lwcAlreadyPublished && !preserveLwcHistorical) {
@@ -6179,6 +6772,7 @@ handleApexMergeComplete(event) {
         this.apexDeploymentReadinessSuspended = true;
         this.lwcDeploymentReadinessSuspended = true;
         this.combinedSourceRecoveryRecord = null;
+        this._clearRestoredSourceAdmissionContext();
     } else {
         this.apexDeploymentReadinessSuspended = false;
     }
@@ -6226,6 +6820,8 @@ handleApexMergeComplete(event) {
             console.error('Combined source verification scheduling failed', error);
         });
     }
+
+    this._persistMergeParticipationSnapshot();
 }
 
 async _persistCurrentApexMergeManifest() {
@@ -6423,6 +7019,8 @@ _applyCombinedSourceVerificationSuccess(verification, correlation) {
     this.apexDeploymentReadinessSuspended = false;
     this.lwcDeploymentReadinessSuspended = false;
     this.apexManifestPersistenceUncertain = false;
+    this.apexRevertManifestPersistencePending = false;
+    this._apexRevertManifestPersistenceKey = null;
     if (this.lwcLiveCompletion) {
         this.lwcLiveCompletion = {
             ...this.lwcLiveCompletion,
@@ -6494,6 +7092,7 @@ handleLwcMergeComplete(event) {
     };
 
     this.lwcPublicationRecoveryRequired = false;
+    this._clearRestoredSourceAdmissionContext();
 
     if (detail.preparedSourceCommitSha) {
         this.deploymentPlanPreparedSourceSha = detail.preparedSourceCommitSha;
@@ -6507,6 +7106,7 @@ handleLwcMergeComplete(event) {
     this.lwcManifestIntegrityDigest = detail.integrityDigest;
     this.lwcMergeBindingVersion += 1;
     this.lwcMergePhaseStatus = 'COMPLETE';
+    this.activeLwcMergeSessionId = null;
     this.lwcSuppressAutoSessionCreate = false;
     this.lwcMergeInspectionMode = false;
 
@@ -6555,6 +7155,8 @@ handleLwcMergeComplete(event) {
         this.stage4SubPhase = 'REVIEW';
         this.showDeploymentReview = true;
     }
+
+    this._persistMergeParticipationSnapshot();
 }
 
 handleLwcMergeGitMutationPending(event) {
@@ -6594,13 +7196,19 @@ handleLwcMergePublicationInvalidated(event) {
         return;
     }
 
+    const fromCompletedInspection = this.lwcMergeInspectionMode === true;
+    const confirmedRevert =
+        detail.revertState === 'REVERTED' ||
+        detail.reason === 'revert_confirmed';
+
     if (detail.pendingReleaseOnly === true) {
         this.lwcGitMutationInFlight = false;
         if (
             this.lwcDeploymentReadinessSuspended &&
             !detail.transportUncertain &&
             !detail.preserveDeploymentSuspension &&
-            this.lwcLiveCompletion
+            this.lwcLiveCompletion &&
+            !fromCompletedInspection
         ) {
             this.lwcDeploymentReadinessSuspended = false;
         }
@@ -6608,20 +7216,59 @@ handleLwcMergePublicationInvalidated(event) {
     }
 
     this.lwcGitMutationInFlight = false;
+    this.deploymentPlanPreparedSourceSha = null;
+    this.lwcMergeBindingVersion += 1;
+    this._clearLwcValidationBinding();
+    this._invalidatePostLwcMergeDownstream();
+
+    if (detail.transportUncertain === true || detail.revertUnverified === true) {
+        this._clearRestoredSourceAdmissionContext();
+    }
+
+    if (fromCompletedInspection && confirmedRevert) {
+        this.lwcLiveCompletion = {
+            ...supersedeLwcLiveCompletionEvidence(this.lwcLiveCompletion),
+            restoredSourceLwcReverted: true,
+            apexCascadeSupersededOnly: false
+        };
+        const restored = this._tryApplyRestoredSourceAdmissionFromRevert(detail);
+        this.lwcDeploymentReadinessSuspended = !restored;
+        this.lwcHydrationMessage = buildConfirmedRevertGuidanceMessage(
+            this._getLwcBindingEvaluationState()
+        );
+        this.stage4SubPhase = 'MERGE';
+        this.showDeploymentReview = false;
+        return;
+    }
+
+    const priorLiveCompletion = this.lwcLiveCompletion;
     this.lwcDeploymentReadinessSuspended = false;
-    this.lwcLiveCompletion = null;
     this.lwcMergeInspectionMode = false;
 
-    const confirmedRevert =
-        detail.revertState === 'REVERTED' ||
-        detail.reason === 'revert_confirmed';
-
     if (confirmedRevert) {
-        this.lwcMergePhaseStatus = 'IN_PROGRESS';
-        this.lwcSuppressAutoSessionCreate = false;
-        this.lwcHydrationMessage =
-            'Git LWC publication was reverted on the source branch. Complete LWC merge and publish again when ready.';
+        this.lwcLiveCompletion = priorLiveCompletion
+            ? {
+                  ...priorLiveCompletion,
+                  restoredSourceLwcReverted: true,
+                  apexCascadeSupersededOnly: false,
+                  deploymentEvidenceSuperseded: true,
+                  historicalPublicationOnly: true,
+                  deployable: false,
+                  preparedSourceCommitSha: null
+              }
+            : null;
+        const restored = this._tryApplyRestoredSourceAdmissionFromRevert(detail);
+        this.lwcDeploymentReadinessSuspended = !restored;
+        this.lwcHydrationMessage = buildConfirmedRevertGuidanceMessage(
+            this._getLwcBindingEvaluationState()
+        );
+        this.lwcMergePhaseStatus = 'COMPLETE';
+        this.lwcSuppressAutoSessionCreate = true;
+        this.stage4SubPhase = 'REVIEW';
+        this.showDeploymentReview = true;
     } else {
+        this._clearRestoredSourceAdmissionContext();
+        this.lwcLiveCompletion = null;
         this.lwcDeploymentReadinessSuspended = true;
         this.lwcMergePhaseStatus =
             this.lwcMergePhaseStatus === 'NOT_REQUIRED'
@@ -6631,14 +7278,26 @@ handleLwcMergePublicationInvalidated(event) {
         this.lwcHydrationMessage =
             detail.reason ||
             'LWC Git publication state is uncertain; deployment readiness is suspended.';
+        this.stage4SubPhase = 'MERGE';
+        this.showDeploymentReview = false;
     }
+}
 
-    this.lwcMergeBindingVersion += 1;
-    this._clearLwcValidationBinding();
-
-    this._invalidatePostLwcMergeDownstream();
+_transitionFromRevertedLwcInspectionToActiveMerge(newSessionId) {
+    if (!newSessionId) {
+        return;
+    }
+    this.lwcMergeInspectionMode = false;
+    this.lwcMergePhaseStatus = 'IN_PROGRESS';
+    this.lwcLiveCompletion = null;
+    this.lwcMergeSessionId = newSessionId;
+    this._captureActiveLwcMergeSessionIdentity(newSessionId);
+    this.lwcSuppressAutoSessionCreate = false;
+    this.lwcDeploymentReadinessSuspended = true;
     this.stage4SubPhase = 'MERGE';
     this.showDeploymentReview = false;
+    this.lwcMergeBindingVersion += 1;
+    this._clearLwcValidationBinding();
 }
 
 _invalidatePostLwcMergeDownstream() {
@@ -6813,6 +7472,12 @@ mergePhaseStatus = 'NOT_REQUIRED';
 
 mergeSessionId = null;
 
+activeApexMergeSessionId = null;
+
+activeLwcMergeSessionId = null;
+
+_mergeParticipationPersistChain = null;
+
 apexMergeManifest = null;
 
 mergeBindingVersion = 0;
@@ -6864,6 +7529,14 @@ apexPublicationReverted = false;
 apexDeploymentReadinessSuspended = false;
 
 apexManifestPersistenceUncertain = false;
+
+apexRevertManifestPersistencePending = false;
+
+restoredSourceAdmissionContext = null;
+
+_pendingApexRestoredSourceRevertEvidence = null;
+
+_restoredSourceReloadRecoveryRequestId = 0;
 
 combinedSourceRecoveryRecord = null;
 
@@ -11060,16 +11733,25 @@ _buildDeploymentPackage(deploymentMode, packageOptions = {}) {
         explicitPrimarySelectedMetadata: profileRequest.explicitPrimary
     });
 
-    const withLwcBinding = applyLwcFieldsToDeploymentPackage(
+    const bindingState = this._getLwcBindingEvaluationState();
+    const withSourceTransport = applyDeploymentPackageSourceTransport(
         withProfile,
-        this._getLwcBindingEvaluationState(),
+        bindingState,
+        { deploymentMode }
+    );
+    if (
+        isRestoredSourceDeploymentEligible(bindingState) ||
+        isOrdinaryCommitPinDeploymentEligible(bindingState)
+    ) {
+        return withSourceTransport;
+    }
+    const withLwcBinding = applyLwcFieldsToDeploymentPackage(
+        withSourceTransport,
+        bindingState,
         { deploymentMode }
     );
 
-    return applyPreparedSourceHandoff(
-        withLwcBinding,
-        this._getLwcBindingEvaluationState()
-    );
+    return applyPreparedSourceHandoff(withLwcBinding, bindingState);
 
 }
 
@@ -11078,6 +11760,8 @@ handleApexMergePublicationReady(event) {
     if (detail.preparedSourceCommitSha) {
         this.deploymentPlanPreparedSourceSha = detail.preparedSourceCommitSha;
     }
+    this._clearRestoredSourceAdmissionContext();
+    this.apexPublicationReverted = false;
     this._invalidatePostMergeDownstream();
 }
 
@@ -11107,6 +11791,12 @@ handleApexMergePublicationInvalidated(event) {
     this._clearLwcValidationBinding();
 
     if (confirmedRevert) {
+        this._pendingApexRestoredSourceRevertEvidence = {
+            observedRemoteHeadSha: detail.observedRemoteHeadSha,
+            freshRemoteVerification: detail.freshRemoteVerification === true,
+            idempotent: detail.idempotent === true,
+            salesforcePersistenceConfirmed: false
+        };
         this.apexPublicationReverted = true;
         this.apexDeploymentReadinessSuspended = true;
         this.apexMergeManifest = buildSupersededApexManifestPatch(
@@ -11122,43 +11812,81 @@ handleApexMergePublicationInvalidated(event) {
         this.lwcMergePhaseStatus === 'COMPLETE' &&
         Boolean(this.lwcLiveCompletion);
 
-    if (lwcWasComplete) {
+    if (lwcWasComplete && !this.lwcLiveCompletion?.restoredSourceLwcReverted) {
         this.lwcMergeBindingVersion += 1;
         this.lwcDeploymentReadinessSuspended = true;
         this.lwcLiveCompletion = {
             ...this.lwcLiveCompletion,
             deploymentEvidenceSuperseded: true,
             historicalPublicationOnly: true,
-            deployable: false
+            deployable: false,
+            apexCascadeSupersededOnly: true,
+            preparedSourceCommitSha: null
         };
     }
 
     this._invalidatePostMergeDownstream();
 
     if (confirmedRevert && this.currentDeploymentPlanId && this.apexMergeManifest) {
+        const historicalMergeSessionId = resolveHistoricalApexMergeSessionId(
+            this.apexMergeManifest,
+            this.mergeSessionId
+        );
         const manifestJson = JSON.stringify({
             ...this.apexMergeManifest,
-            mergeSessionId: resolveHistoricalApexMergeSessionId(
-                this.apexMergeManifest,
-                this.mergeSessionId
-            ),
+            mergeSessionId: historicalMergeSessionId,
             comparisonId: this.selectedComparison,
             deploymentPlanId: this.currentDeploymentPlanId,
             mergeBindingVersion: this.mergeBindingVersion,
             deploymentEvidenceSuperseded: true,
             preparedSourceCommitSha: null
         });
+        const persistenceKey = buildApexRevertManifestPersistenceKey({
+            deploymentPlanId: this.currentDeploymentPlanId,
+            comparisonId: this.selectedComparison,
+            mergeBindingVersion: this.mergeBindingVersion,
+            historicalMergeSessionId
+        });
+        this._apexRevertManifestPersistenceKey = persistenceKey;
+        this.apexRevertManifestPersistencePending = true;
         saveLatestApexMergeManifest({
             deploymentPlanId: this.currentDeploymentPlanId,
             manifestJson
         })
             .then(() => {
-                this.apexManifestPersistenceUncertain = false;
+                this._settleApexRevertManifestPersistence(persistenceKey, {
+                    success: true
+                });
             })
             .catch((error) => {
                 console.error('Apex merge manifest save after revert failed', error);
-                this.apexManifestPersistenceUncertain = true;
+                this._settleApexRevertManifestPersistence(persistenceKey, {
+                    success: false
+                });
             });
+    }
+}
+
+_settleApexRevertManifestPersistence(persistenceKey, outcome) {
+    if (this._apexRevertManifestPersistenceKey !== persistenceKey) {
+        return;
+    }
+    this.apexRevertManifestPersistencePending = false;
+    this._apexRevertManifestPersistenceKey = null;
+    this.apexManifestPersistenceUncertain = outcome?.success !== true;
+    if (outcome?.success !== true) {
+        this._clearRestoredSourceAdmissionContext();
+        return;
+    }
+    const evidence = {
+        ...(this._pendingApexRestoredSourceRevertEvidence || {}),
+        salesforcePersistenceConfirmed: true
+    };
+    if (this._tryApplyRestoredSourceAdmissionFromRevert(evidence)) {
+        this.apexDeploymentReadinessSuspended = false;
+        if (this.lwcLiveCompletion?.apexCascadeSupersededOnly === true) {
+            this.lwcDeploymentReadinessSuspended = false;
+        }
     }
 }
 
@@ -12557,6 +13285,9 @@ _buildDeploymentReadinessReport(data) {
             statusKey: 'BLOCKED',
             title: 'Deployment Blocked',
             message:
+                data?.lwcValidationBinding?.message ||
+                deploymentReadiness.message ||
+                deploymentReadiness.reason ||
                 'One or more deployable components still depend on excluded components.',
             detail: 'Deployment has been intentionally prevented.',
             iconName: 'utility:error',

@@ -94,6 +94,35 @@ export function isApexPublicationDisplaySuccess(payload) {
     return status.remoteVerificationSucceeded === true;
 }
 
+/**
+ * Verified Apex publication where resolved merge content already matched source HEAD.
+ * Requires explicit backend evidence — never infer from errors or missing counts.
+ */
+export function isApexVerifiedNoChangePublication(payload) {
+    if (!isApexPublicationDisplaySuccess(payload)) {
+        return false;
+    }
+    if (payload.noGitCommit === true) {
+        return true;
+    }
+    const status = readGitWorkspaceStatus(payload);
+    return (
+        status?.noGitChangesRequired === true && status?.gitCommitCreated === false
+    );
+}
+
+export function readApexPublicationNoGitCommit(payload, gitWorkspaceStatus) {
+    const status = gitWorkspaceStatus || readGitWorkspaceStatus(payload);
+    if (payload?.noGitCommit === true) {
+        return true;
+    }
+  if (status?.noGitChangesRequired === true && status?.gitCommitCreated === false) {
+        return true;
+    }
+    const publication = payload?.publication || payload?.publish;
+    return publication?.noGitCommit === true;
+}
+
 export function isLwcRevertDisplaySuccess(payload) {
     if (!payload || payload.success !== true) {
         return false;
@@ -112,23 +141,527 @@ export function isLwcRevertDisplaySuccess(payload) {
     return status.remoteVerificationSucceeded === true;
 }
 
-export function isApexRevertDisplaySuccess(payload) {
+function isAuthoritativeApexRevertNoGitCommit(payload, status) {
+    const workspace = status || readGitWorkspaceStatus(payload);
+    if (payload?.revertNoGitCommit === true) {
+        return true;
+    }
+    if (workspace?.revertNoGitCommit === true) {
+        return true;
+    }
+    const revert = payload?.revert;
+    if (revert?.noGitCommit === true) {
+        return true;
+    }
+    return false;
+}
+
+function readApexRevertState(payload) {
+    return String(
+        payload?.revertState || payload?.revert?.revertState || ''
+    )
+        .trim()
+        .toUpperCase();
+}
+
+function apexRevertNoOpContradictsCommitSha(payload, status) {
+    const candidates = [
+        payload?.revertCommitSha,
+        status?.revertCommitSha,
+        payload?.revert?.revertCommitSha
+    ];
+    return candidates.some((sha) => isValidGitCommitSha40(sha));
+}
+
+/**
+ * Successful Apex revert with no compensating Git commit (source already matched pre-revert state).
+ */
+export function isApexRevertNoOpSuccess(payload) {
     if (!payload || payload.success !== true) {
         return false;
     }
-    if (payload.revertState !== REVERT_STATE_REVERTED) {
+    if (isHistoricalGitWorkspaceResponse(payload)) {
+        return false;
+    }
+    if (readApexRevertState(payload) !== REVERT_STATE_REVERTED) {
         return false;
     }
     const status = readGitWorkspaceStatus(payload);
     if (!status || status.mergeKind !== MERGE_KIND.APEX) {
         return false;
     }
+    if (status.remoteVerificationSucceeded !== true) {
+        return false;
+    }
+    if (!isAuthoritativeApexRevertNoGitCommit(payload, status)) {
+        return false;
+    }
+    if (apexRevertNoOpContradictsCommitSha(payload, status)) {
+        return false;
+    }
+    if (status.deploymentEvidenceSuperseded !== true) {
+        return false;
+    }
+    const terminal =
+        status.revertTerminal === true ||
+        String(status.revertOutcome || '').toUpperCase() === REVERT_STATE_REVERTED;
+    return terminal;
+}
+
+export function isApexRevertDisplaySuccess(payload) {
+    const status = readGitWorkspaceStatus(payload);
+    if (isAuthoritativeApexRevertNoGitCommit(payload, status)) {
+        return isApexRevertNoOpSuccess(payload);
+    }
+    if (isApexRevertNoOpSuccess(payload)) {
+        return true;
+    }
+    if (!payload || payload.success !== true) {
+        return false;
+    }
+    if (readApexRevertState(payload) !== REVERT_STATE_REVERTED) {
+        return false;
+    }
+    if (!status || status.mergeKind !== MERGE_KIND.APEX) {
+        return false;
+    }
     return (
         status.remoteVerificationSucceeded === true &&
-        isValidGitCommitSha40(
-            status.publishedCommitSha || payload.revertCommitSha
-        )
+        isValidGitCommitSha40(readApexRevertCommitShaCandidate(payload, status))
     );
+}
+
+function readApexRevertCommitShaCandidate(payload, status) {
+    const workspace = status || readGitWorkspaceStatus(payload);
+    return (
+        workspace?.revertCommitSha ||
+        workspace?.publishedCommitSha ||
+        payload?.revertCommitSha ||
+        payload?.revert?.revertCommitSha
+    );
+}
+
+export function resolveApexRevertReviewCommitSha(payload) {
+    if (isApexRevertNoOpSuccess(payload)) {
+        return null;
+    }
+    const status = readGitWorkspaceStatus(payload);
+    const sha = readApexRevertCommitShaCandidate(payload, status);
+    return isValidGitCommitSha40(sha) ? sha.trim() : null;
+}
+
+function coerceCoherentRevertVerificationBundle({
+    observedRemoteHeadSha,
+    freshRemoteVerification,
+    idempotent,
+    noGitCommit,
+    revertConfirmed
+}) {
+    if (revertConfirmed !== true) {
+        return null;
+    }
+    if (freshRemoteVerification !== true) {
+        return null;
+    }
+    if (idempotent === true) {
+        return null;
+    }
+    const sha = String(observedRemoteHeadSha || '').trim();
+    if (!isValidGitCommitSha40(sha)) {
+        return null;
+    }
+    return {
+        observedRemoteHeadSha: sha,
+        freshRemoteVerification: true,
+        idempotent: false,
+        noGitCommit: noGitCommit === true
+    };
+}
+
+const FRESH_REMOTE_OBSERVATION_SCOPE = 'fresh_remote_observation';
+
+function isAuthoritativeFreshWorkspaceObservation(status) {
+    if (!status || typeof status !== 'object') {
+        return false;
+    }
+    if (status.remoteVerificationSucceeded !== true) {
+        return false;
+    }
+    if (status.freshRemoteVerification === true) {
+        return true;
+    }
+    return (
+        String(status.verificationScope || '').trim() ===
+        FRESH_REMOTE_OBSERVATION_SCOPE
+    );
+}
+
+function isLwcRevertVerificationPayload(payload, status, publication) {
+    if (status?.mergeKind === MERGE_KIND.APEX) {
+        return false;
+    }
+    if (status?.mergeKind === MERGE_KIND.LWC) {
+        return true;
+    }
+    if (publication?.revertState === REVERT_STATE_REVERTED) {
+        return true;
+    }
+    return false;
+}
+
+function readRevertStatusFreshRemoteVerification(status, revertConfirmed) {
+    if (!status || typeof status !== 'object') {
+        return false;
+    }
+    if (status.freshRemoteVerification === true) {
+        return true;
+    }
+    if (revertConfirmed !== true) {
+        return false;
+    }
+    return isAuthoritativeFreshWorkspaceObservation(status);
+}
+
+function readLwcRevertNoGitCommit(payload, status, publication, revert) {
+    if (revert?.noGitCommit === true) {
+        return true;
+    }
+    if (publication?.revertNoGitCommit === true || publication?.noGitCommit === true) {
+        return true;
+    }
+    if (status?.revertNoGitCommit === true || payload?.revertNoGitCommit === true) {
+        return true;
+    }
+    return false;
+}
+
+function collectDistinctAuthoritativeRevertHeadCandidates(candidates) {
+    const valid = (candidates || []).filter((entry) =>
+        isValidGitCommitSha40(entry?.sha)
+    );
+    if (valid.length === 0) {
+        return { sha: null, conflict: false };
+    }
+    const normalized = new Set(
+        valid.map((entry) => String(entry.sha).trim().toLowerCase())
+    );
+    if (normalized.size > 1) {
+        return { sha: null, conflict: true };
+    }
+    return { sha: String(valid[0].sha).trim(), conflict: false };
+}
+
+function extractLwcCoherentRevertVerificationBundle({
+    payload,
+    status,
+    publication,
+    revert,
+    revertConfirmed
+}) {
+    if (revertConfirmed !== true) {
+        return null;
+    }
+    if (payload?.idempotent === true) {
+        return null;
+    }
+
+    const candidates = [];
+
+    if (revert && typeof revert === 'object') {
+        const revertState = String(revert.revertState || '').trim().toUpperCase();
+        if (
+            (revertState === REVERT_STATE_REVERTED || revert.noGitCommit === true) &&
+            revert.freshRemoteVerification === true &&
+            revert.idempotent !== true
+        ) {
+            candidates.push({
+                sha: revert.observedRemoteHeadSha,
+                source: 'revert'
+            });
+        }
+    }
+
+    if (publication && typeof publication === 'object') {
+        if (
+            publication.revertFreshRemoteVerification === true &&
+            publication.idempotent !== true
+        ) {
+            candidates.push({
+                sha: publication.revertObservedRemoteHeadSha,
+                source: 'publication.revertObservedRemoteHeadSha'
+            });
+        }
+    }
+
+    if (status && typeof status === 'object') {
+        if (isAuthoritativeFreshWorkspaceObservation(status)) {
+            candidates.push({
+                sha: status.observedRemoteHeadSha,
+                source: 'gitWorkspaceStatus'
+            });
+        }
+    }
+
+    const resolved = collectDistinctAuthoritativeRevertHeadCandidates(candidates);
+    if (resolved.conflict) {
+        return null;
+    }
+    if (!resolved.sha) {
+        return null;
+    }
+
+    return {
+        observedRemoteHeadSha: resolved.sha,
+        freshRemoteVerification: true,
+        idempotent: false,
+        noGitCommit: readLwcRevertNoGitCommit(payload, status, publication, revert)
+    };
+}
+
+function authoritativeRevertHeadShaCandidatesConflict(candidates) {
+    const normalized = (candidates || [])
+        .map((value) => String(value || '').trim())
+        .filter((value) => isValidGitCommitSha40(value))
+        .map((value) => value.toLowerCase());
+    if (normalized.length <= 1) {
+        return false;
+    }
+    return new Set(normalized).size > 1;
+}
+
+/**
+ * Workspace-marked historical Apex revert responses may still carry fresh remote
+ * observation on gitWorkspaceStatus; do not bypass top-level historical replays.
+ */
+function historicalApexWorkspaceMayExtractFreshRevertEvidence(
+    payload,
+    status,
+    publication,
+    revert,
+    revertConfirmed
+) {
+    if (payload?.historicalResponseOnly === true) {
+        return false;
+    }
+    if (status?.historicalResponseOnly !== true) {
+        return false;
+    }
+    if (!status || status.mergeKind !== MERGE_KIND.APEX) {
+        return false;
+    }
+    if (isLwcRevertVerificationPayload(payload, status, publication)) {
+        return false;
+    }
+    if (revertConfirmed !== true) {
+        return false;
+    }
+    if (payload?.idempotent === true || revert?.idempotent === true) {
+        return false;
+    }
+    if (!isAuthoritativeFreshWorkspaceObservation(status)) {
+        return false;
+    }
+    if (
+        String(status.verificationScope || '').trim() !==
+        FRESH_REMOTE_OBSERVATION_SCOPE
+    ) {
+        return false;
+    }
+    if (status.remoteVerificationSucceeded !== true) {
+        return false;
+    }
+    const statusHead = status.observedRemoteHeadSha;
+    if (!isValidGitCommitSha40(statusHead)) {
+        return false;
+    }
+    if (
+        authoritativeRevertHeadShaCandidatesConflict([
+            statusHead,
+            payload?.observedRemoteHeadSha,
+            revert?.observedRemoteHeadSha
+        ])
+    ) {
+        return false;
+    }
+    if (payload?.freshRemoteVerification === false) {
+        return false;
+    }
+    return true;
+}
+
+function readPayloadRevertConfirmed(payload, status, publication, revert) {
+    if (revert && typeof revert === 'object') {
+        const revertState = String(revert.revertState || '').trim().toUpperCase();
+        if (revertState === REVERT_STATE_REVERTED) {
+            return true;
+        }
+        if (revert.noGitCommit === true) {
+            return true;
+        }
+    }
+    if (publication && typeof publication === 'object') {
+        if (
+            String(publication.revertState || '').trim().toUpperCase() ===
+            REVERT_STATE_REVERTED
+        ) {
+            return true;
+        }
+    }
+    if (
+        String(payload?.revertState || '').trim().toUpperCase() ===
+        REVERT_STATE_REVERTED
+    ) {
+        return true;
+    }
+    if (status && typeof status === 'object') {
+        const outcome = String(
+            status.revertOutcome || status.publishOutcome || ''
+        )
+            .trim()
+            .toUpperCase();
+        if (outcome === REVERT_STATE_REVERTED) {
+            return true;
+        }
+        if (
+            status.remoteVerificationSucceeded === true &&
+            String(payload?.revertState || publication?.revertState || '')
+                .trim()
+                .toUpperCase() === REVERT_STATE_REVERTED
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+export function extractCoherentRevertVerificationBundle(payload) {
+    if (!payload || typeof payload !== 'object') {
+        return null;
+    }
+    if (payload.success === false) {
+        return null;
+    }
+
+    const status = readGitWorkspaceStatus(payload);
+    const publication =
+        payload.publication && typeof payload.publication === 'object'
+            ? payload.publication
+            : {};
+    const revert =
+        payload.revert && typeof payload.revert === 'object'
+            ? payload.revert
+            : null;
+
+    const revertConfirmed = readPayloadRevertConfirmed(
+        payload,
+        status,
+        publication,
+        revert
+    );
+
+    if (isHistoricalGitWorkspaceResponse(payload)) {
+        if (
+            !historicalApexWorkspaceMayExtractFreshRevertEvidence(
+                payload,
+                status,
+                publication,
+                revert,
+                revertConfirmed
+            )
+        ) {
+            return null;
+        }
+    }
+
+    if (isLwcRevertVerificationPayload(payload, status, publication)) {
+        return extractLwcCoherentRevertVerificationBundle({
+            payload,
+            status,
+            publication,
+            revert,
+            revertConfirmed
+        });
+    }
+
+    if (revert && typeof revert === 'object') {
+        const fromRevert = coerceCoherentRevertVerificationBundle({
+            observedRemoteHeadSha: revert.observedRemoteHeadSha,
+            freshRemoteVerification: revert.freshRemoteVerification,
+            idempotent: revert.idempotent,
+            noGitCommit: revert.noGitCommit,
+            revertConfirmed
+        });
+        if (fromRevert) {
+            return fromRevert;
+        }
+    }
+
+    if (status && typeof status === 'object') {
+        const fromStatus = coerceCoherentRevertVerificationBundle({
+            observedRemoteHeadSha: status.observedRemoteHeadSha,
+            freshRemoteVerification: readRevertStatusFreshRemoteVerification(
+                status,
+                revertConfirmed
+            ),
+            idempotent: payload.idempotent,
+            noGitCommit:
+                status.revertNoGitCommit === true || payload.revertNoGitCommit === true,
+            revertConfirmed
+        });
+        if (fromStatus) {
+            return fromStatus;
+        }
+    }
+
+    const publicationRevertConfirmed =
+        String(publication?.revertState || '').trim().toUpperCase() ===
+        REVERT_STATE_REVERTED;
+    if (
+        publication &&
+        Object.keys(publication).length > 0 &&
+        !publicationRevertConfirmed
+    ) {
+        const fromPublication = coerceCoherentRevertVerificationBundle({
+            observedRemoteHeadSha: publication.observedRemoteHeadSha,
+            freshRemoteVerification: publication.freshRemoteVerification,
+            idempotent:
+                publication.idempotent === true ? true : payload.idempotent === true,
+            noGitCommit: publication.noGitCommit,
+            revertConfirmed
+        });
+        if (fromPublication) {
+            return fromPublication;
+        }
+    }
+
+    return coerceCoherentRevertVerificationBundle({
+        observedRemoteHeadSha: payload.observedRemoteHeadSha,
+        freshRemoteVerification: payload.freshRemoteVerification,
+        idempotent: payload.idempotent,
+        noGitCommit: payload.noGitCommit || payload.revertNoGitCommit,
+        revertConfirmed
+    });
+}
+
+/**
+ * Fresh revert evidence for restored-source deployment (branch HEAD, not publication SHA).
+ */
+export function buildGitRevertVerificationEvidence(
+    payload,
+    { salesforcePersistenceConfirmed = false } = {}
+) {
+    const bundle = extractCoherentRevertVerificationBundle(payload);
+    if (!bundle) {
+        return {
+            freshRemoteVerification: false,
+            idempotent: payload?.idempotent === true,
+            salesforcePersistenceConfirmed: salesforcePersistenceConfirmed === true
+        };
+    }
+    return {
+        ...bundle,
+        salesforcePersistenceConfirmed: salesforcePersistenceConfirmed === true
+    };
 }
 
 export function isGitOperationConfirmationAuthoritative(result) {
@@ -287,6 +820,9 @@ export function buildSessionReadExtensionsJson(extensions = {}) {
     if (extensions.inspection) {
         body.inspection = extensions.inspection;
     }
+    if (extensions.activeWorkspace) {
+        body.activeWorkspace = extensions.activeWorkspace;
+    }
     return Object.keys(body).length > 0 ? JSON.stringify(body) : null;
 }
 
@@ -331,6 +867,8 @@ export function readApexAffectedClassCount(payload) {
 }
 
 export {
+    APEX_NO_CHANGE_PUBLICATION_MESSAGE,
+    APEX_NO_OP_REVERT_MESSAGE,
     buildPublicationSuccessSummary,
     buildPublishedFileLineRows,
     decoratePublishedFileRows,
@@ -384,6 +922,7 @@ export {
     buildMergeAiStatChips,
     buildMergeAiSummaryDisplay,
     buildProseContentBlocks,
+    normalizeChangeVisualization,
     parseMergeAiSummarySections,
     sanitizeAiPlainText
 } from './aiSummaryReportPresentation';

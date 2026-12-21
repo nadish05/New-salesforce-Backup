@@ -46,6 +46,28 @@ export function requiresCombinedSourceRecoveryVerification(state) {
     return true;
 }
 
+/**
+ * Historical surviving LWC must ride on wire with publication binding for combined
+ * verification, validation, and deploy — even under simplified git handoff.
+ */
+export function requiresCombinedSourceLwcPublicationTransport(state) {
+    if (!requiresLwcMergePhase(state?.savedComparisonResults)) {
+        return false;
+    }
+    const live = state?.lwcLiveCompletion;
+    if (!live || live.historicalPublicationOnly !== true) {
+        return false;
+    }
+    if (live.restoredSourceLwcReverted === true) {
+        return false;
+    }
+    if (requiresCombinedSourceRecoveryVerification(state)) {
+        return true;
+    }
+    const record = readCombinedSourceRecoveryRecord(state);
+    return isCombinedSourceRecoveryGrantActive(state, record);
+}
+
 export function isCombinedSourceRecoveryGrantExpired(record, nowMs = Date.now()) {
     if (!record?.expiresAt) {
         return false;

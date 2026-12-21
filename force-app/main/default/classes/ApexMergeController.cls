@@ -586,6 +586,19 @@ public with sharing class ApexMergeController {
         if (body.containsKey('inspection')) {
             extensions.put('inspection', body.get('inspection'));
         }
+        if (body.containsKey('activeWorkspace')) {
+            Object activeWorkspaceReq = body.get('activeWorkspace');
+            if (activeWorkspaceReq instanceof Map<String, Object>) {
+                Map<String, Object> activeWorkspaceMap =
+                    (Map<String, Object>) activeWorkspaceReq;
+                if (activeWorkspaceMap.get('requested') == true) {
+                    extensions.put(
+                        'activeWorkspace',
+                        new Map<String, Object>{ 'requested' => true }
+                    );
+                }
+            }
+        }
         return extensions.isEmpty() ? null : extensions;
     }
 }

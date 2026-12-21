@@ -1494,6 +1494,29 @@
     padding: 0.35rem 0.65rem 0.5rem;
 }
 
+.merge-ai-summary__nested-details {
+    margin-top: 0.75rem;
+    border: 1px dashed var(--apex-border);
+    border-radius: var(--apex-radius-sm, 0.5rem);
+    padding: 0.35rem 0.65rem 0.5rem;
+}
+
+.merge-ai-summary__nested-summary {
+    cursor: pointer;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--apex-navy);
+    list-style: none;
+}
+
+.merge-ai-summary__nested-summary::-webkit-details-marker {
+    display: none;
+}
+
+.merge-ai-summary__nested-body {
+    margin-top: 0.5rem;
+}
+
 .merge-ai-summary__change-summary {
     display: flex;
     align-items: center;

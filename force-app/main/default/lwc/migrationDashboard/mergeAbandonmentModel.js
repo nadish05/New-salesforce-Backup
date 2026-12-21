@@ -119,6 +119,56 @@ export function resolvePostAbandonmentRouting({
     return null;
 }
 
+/**
+ * LWC inspection still references historical completion id; child reports new editable id.
+ */
+export function isLegitimateLwcEditableSessionAdvance(detail, activeContext) {
+    if (!detail?.lwcMergeSessionId || !activeContext) {
+        return false;
+    }
+    const historicalId = activeContext.lwcLiveCompletionHistoricalSessionId;
+    return (
+        activeContext.lwcMergeInspectionMode === true &&
+        activeContext.lwcLiveCompletionDeploymentEvidenceSuperseded === true &&
+        historicalId &&
+        activeContext.lwcMergeSessionId === historicalId &&
+        detail.lwcMergeSessionId !== historicalId
+    );
+}
+
+/**
+ * Apex re-merge binding: dashboard may retain prior mergeSessionId until binding settles.
+ */
+export function isLegitimateApexRemergeBindingAdvance(detail, activeContext) {
+    if (!detail?.mergeSessionId || !activeContext?.mergeSessionId) {
+        return false;
+    }
+    if (detail.mergeSessionId === activeContext.mergeSessionId) {
+        return false;
+    }
+    if (activeContext.mergePhaseStatus !== MERGE_PHASE_STATUS.IN_PROGRESS) {
+        return false;
+    }
+    return (
+        activeContext.apexPublicationReverted === true ||
+        activeContext.apexMergeManifestDeploymentEvidenceSuperseded === true
+    );
+}
+
+export function isActiveMergeWorkspaceDetailStale(detail, activeContext) {
+    if (isStaleMergeWorkspaceEvent(detail, activeContext)) {
+        return true;
+    }
+    if (
+        detail?.mergeScopeKey &&
+        activeContext?.mergeScopeKey &&
+        detail.mergeScopeKey !== activeContext.mergeScopeKey
+    ) {
+        return true;
+    }
+    return false;
+}
+
 export function isStaleMergeWorkspaceEvent(detail, activeContext) {
     if (!detail || !activeContext) {
         return true;
@@ -140,14 +190,30 @@ export function isStaleMergeWorkspaceEvent(detail, activeContext) {
     if (
         detail.lwcMergeSessionId &&
         activeContext.lwcMergeSessionId &&
-        detail.lwcMergeSessionId !== activeContext.lwcMergeSessionId
+        detail.lwcMergeSessionId !== activeContext.lwcMergeSessionId &&
+        !isLegitimateLwcEditableSessionAdvance(detail, activeContext)
     ) {
         return true;
     }
     if (
         !activeContext.lwcMergeSessionId &&
         detail.lwcMergeSessionId &&
-        activeContext.abandonGeneration > 0
+        activeContext.abandonGeneration > 0 &&
+        !activeContext.acceptedLwcSessionId
+    ) {
+        return true;
+    }
+    if (
+        detail.mergeSessionId &&
+        activeContext.acceptedApexSessionId &&
+        detail.mergeSessionId !== activeContext.acceptedApexSessionId
+    ) {
+        return true;
+    }
+    if (
+        detail.lwcMergeSessionId &&
+        activeContext.acceptedLwcSessionId &&
+        detail.lwcMergeSessionId !== activeContext.acceptedLwcSessionId
     ) {
         return true;
     }
@@ -155,7 +221,8 @@ export function isStaleMergeWorkspaceEvent(detail, activeContext) {
         detail.mergeSessionId &&
         activeContext.mergeSessionId &&
         detail.mergeSessionId !== activeContext.mergeSessionId &&
-        detail.mergeSessionId !== activeContext.acceptedApexSessionId
+        detail.mergeSessionId !== activeContext.acceptedApexSessionId &&
+        !isLegitimateApexRemergeBindingAdvance(detail, activeContext)
     ) {
         return true;
     }

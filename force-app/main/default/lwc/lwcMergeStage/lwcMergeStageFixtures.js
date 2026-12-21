@@ -694,3 +694,40 @@ export const FULLY_RECONCILED_INTENT = {
     intentVersion: 2,
     intentState: 'FULLY_RECONCILED'
 };
+
+/** Editable session created but not yet previewed. */
+export function activeLwcWorkspaceCreatedPayload(
+    sessionId = 'lwc_active_created'
+) {
+    return {
+        success: true,
+        lwcMergeSessionId: sessionId,
+        status: 'CREATED',
+        revision: 1,
+        previewIdentity: null,
+        readiness: {
+            readyToSeal: false,
+            requirements: {
+                unresolvedFiles: 0,
+                missingScopeApprovals: 0,
+                missingDeletionApprovals: 0,
+                bundleRemovalReviews: 0,
+                structuralBlockers: 0,
+                orderingBlockers: 0
+            }
+        },
+        bundles: []
+    };
+}
+
+export function activeLwcWorkspacePreviewPayload(
+    sessionId = 'lwc_active_preview',
+    overrides = {}
+) {
+    const base = previewSessionPayload();
+    return {
+        ...base,
+        lwcMergeSessionId: sessionId,
+        ...overrides
+    };
+}

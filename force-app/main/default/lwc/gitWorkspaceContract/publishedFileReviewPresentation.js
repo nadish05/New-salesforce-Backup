@@ -129,27 +129,56 @@ export function buildPublishedFileLineRows(text) {
     }));
 }
 
+export const APEX_NO_CHANGE_PUBLICATION_MESSAGE =
+    'Merge publication completed. The resolved content already matches the source branch. No new Git commit was required.';
+
+export const APEX_NO_OP_REVERT_MESSAGE =
+    'Merge successfully reverted. No Git changes needed to be restored.';
+
 export function buildPublicationSuccessSummary({
     sourceBranch,
     commitSha,
     fileCount,
-    target
+    target,
+    noGitCommit,
+    noOpRevert
 }) {
     const isRevert = String(target || 'PUBLISH').toUpperCase() === 'REVERT';
     const count =
         typeof fileCount === 'number' && fileCount >= 0 ? fileCount : null;
+    const hideFileCount = noGitCommit === true && !isRevert;
+    let title = isRevert ? 'Git publication reverted' : 'Successfully published to Git';
+    let description = isRevert
+        ? 'Review restored file contents at the revert commit before starting a new merge or continuing.'
+        : 'Merged metadata is on the source branch. Review published files, revert if needed, or continue to Deployment Review.';
+    if (noGitCommit === true && !isRevert) {
+        title = 'Merge publication completed';
+        description = APEX_NO_CHANGE_PUBLICATION_MESSAGE;
+    }
+    if (noOpRevert === true && isRevert) {
+        title = 'Merge successfully reverted';
+        description = APEX_NO_OP_REVERT_MESSAGE;
+    }
+    const commitLabel =
+        noGitCommit === true && !isRevert
+            ? 'Verified source HEAD (unchanged)'
+            : isRevert
+              ? 'Revert commit'
+              : 'Publication commit';
     return {
-        title: isRevert
-            ? 'Git publication reverted'
-            : 'Successfully published to Git',
-        description: isRevert
-            ? 'Review restored file contents at the revert commit before starting a new merge or continuing.'
-            : 'Merged metadata is on the source branch. Review published files, revert if needed, or continue to Deployment Review.',
+        title,
+        description,
         sourceBranch: sourceBranch || '—',
-        commitShort: formatCommitShaShort(commitSha),
-        fileCount,
+        commitShort:
+            noOpRevert === true ? '—' : formatCommitShaShort(commitSha),
+        commitLabel,
+        fileCount: hideFileCount ? null : fileCount,
         fileCountLabel:
-            count != null ? `${count} file${count === 1 ? '' : 's'}` : '—'
+            hideFileCount || count == null
+                ? '—'
+                : `${count} file${count === 1 ? '' : 's'}`,
+        hideFileCount,
+        hideCommitRow: noOpRevert === true
     };
 }
 

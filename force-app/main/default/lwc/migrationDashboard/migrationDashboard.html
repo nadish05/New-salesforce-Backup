@@ -1890,13 +1890,15 @@
                                 source-branch={sourceBranch}
                                 eligible-records={eligibleApexMergeRecordsForUi}
                                 inspection-mode={apexMergeInspectionMode}
-                                resume-merge-session-id={mergeSessionId}
+                                resume-merge-session-id={apexResumeMergeSessionId}
                                 block-git-mutations={lwcGitMutationBlockedByLifecycle}
+                                block-apex-merge-recreation={apexRecreationBlockedByRevertManifestPersistence}
                                 onmergecomplete={handleApexMergeComplete}
                                 onmergebindingchange={handleApexMergeBindingChange}
                                 onmergeerror={handleApexMergeError}
                                 onapexmergepublicationready={handleApexMergePublicationReady}
                                 onapexmergepublicationinvalidated={handleApexMergePublicationInvalidated}
+                                onrequestapexremerge={handleRequestApexRemerge}
                                 onapexmergeworkspaceevidence={handleApexMergeWorkspaceEvidence}>
                             </c-apex-merge-stage>
                         </template>
@@ -1947,7 +1949,7 @@
                                 suppress-auto-session-create={lwcSuppressAutoSessionForComponent}
                                 inspection-mode={lwcMergeInspectionMode}
                                 inspection-authoritative-persistence-known={lwcInspectionAuthoritativePersistenceKnown}
-                                resume-session-id={lwcMergeSessionId}
+                                resume-session-id={lwcResumeMergeSessionId}
                                 block-git-mutations={lwcGitMutationBlockedByLifecycle}
                                 onlwmergecomplete={handleLwcMergeComplete}
                                 onlwmergepublicationinvalidated={handleLwcMergePublicationInvalidated}

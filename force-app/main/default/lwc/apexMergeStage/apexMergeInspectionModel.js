@@ -231,6 +231,13 @@ export function buildInspectionPreviewData(classEntry) {
     return preview;
 }
 
+function isSealedGitPublicationPublished(inspection) {
+    const publishState = String(inspection?.publish?.publishState || '')
+        .trim()
+        .toUpperCase();
+    return publishState === 'PUBLISHED';
+}
+
 export function completedInspectionRevertEligible(inspection, context = {}) {
     if (!inspection || isInspectionScopeReverted(inspection)) {
         return false;
@@ -247,8 +254,7 @@ export function completedInspectionRevertEligible(inspection, context = {}) {
     if (inspection.inspectionScope !== APEX_INSPECTION_SCOPE.COMPLETED_SEALED) {
         return false;
     }
-    const deployable = inspection.deploymentEvidence?.deployable;
-    if (deployable === false) {
+    if (!isSealedGitPublicationPublished(inspection)) {
         return false;
     }
     if (inspection.deploymentEvidence?.deploymentEvidenceSuperseded === true) {
