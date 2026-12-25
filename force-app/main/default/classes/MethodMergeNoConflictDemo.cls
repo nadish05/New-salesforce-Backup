@@ -5,7 +5,7 @@ public with sharing class MethodMergeNoConflictDemo {
     }
 
     public static Decimal calculateDiscount(Decimal amount) {
-        return amount * 0.15;
+        return amount * 0.10;
     }
 
     public static String getStatus() {
